@@ -32,6 +32,10 @@ internal static class ImageDecoderUtilities
         {
             throw new InvalidImageContentException(TruncatedStreamMessage, ex);
         }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidImageContentException(CorruptCompressedDataMessage, ex);
+        }
     }
 
     public static Image<TPixel> Decode<TPixel>(
@@ -65,6 +69,10 @@ internal static class ImageDecoderUtilities
         {
             throw new InvalidImageContentException(TruncatedStreamMessage, ex);
         }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidImageContentException(CorruptCompressedDataMessage, ex);
+        }
         finally
         {
             if (bufferedReadStream != stream)
@@ -84,6 +92,16 @@ internal static class ImageDecoderUtilities
     /// </summary>
     private const string TruncatedStreamMessage =
         "Cannot decode image. The image data ended unexpectedly; the source is truncated or corrupt.";
+
+    /// <summary>
+    /// The message used when compressed image data cannot be decompressed. The zlib/deflate
+    /// based decoders (PNG image data and compressed text, TIFF deflate strips) inflate through
+    /// the BCL <see cref="System.IO.Compression.DeflateStream"/>, which reports a corrupt
+    /// stream with an <see cref="InvalidDataException"/>. That is wrapped here so that callers
+    /// only ever have to handle the documented <see cref="ImageFormatException"/> hierarchy.
+    /// </summary>
+    private const string CorruptCompressedDataMessage =
+        "Cannot decode image. The compressed image data is corrupt.";
 
     private static InvalidImageContentException DefaultLargeImageExceptionFactory(
         InvalidMemoryOperationException memoryOperationException,

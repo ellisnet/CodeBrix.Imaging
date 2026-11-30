@@ -1,4 +1,5 @@
-﻿using CodeBrix.Imaging.Formats;
+﻿using CodeBrix.Imaging.Compression.Zlib;
+using CodeBrix.Imaging.Formats;
 using CodeBrix.Imaging.Formats.Bmp;
 using CodeBrix.Imaging.Formats.Gif;
 using CodeBrix.Imaging.Formats.Jpeg;
@@ -11,6 +12,7 @@ using CodeBrix.Imaging.Formats.Webp;
 using CodeBrix.Imaging.PixelFormats;
 using CodeBrix.Imaging.Tests.Helpers;
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1433,6 +1435,144 @@ public class ImageSecurityTests
         var ex = Assert.ThrowsAny<Exception>(() => Image.Identify(truncated));
         Assert.IsNotType<EndOfStreamException>(ex);
         _output.WriteLine($"Truncated header on Identify: {ex.GetType().Name}");
+    }
+
+    #endregion
+
+    #region Corrupt Deflate Stream Decoding Tests
+
+    // A zlib header that passes the decoder's own checks (CM = 8, CINFO = 7, FCHECK valid),
+    // followed by a deflate block whose BTYPE bits are the reserved value 11. The BCL
+    // DeflateStream rejects that with System.IO.InvalidDataException, which must be wrapped so
+    // callers only have to handle the documented ImageFormatException hierarchy.
+    private static readonly byte[] CorruptZlibStream = [0x78, 0x9C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+
+    [Fact]
+    public void Load_with_corrupt_png_image_data_deflate_stream_throws_invalid_image_content_exception()
+    {
+        // Arrange - every chunk CRC is correct; only the IDAT zlib payload is garbage.
+        var png = BuildPng(("IDAT", CorruptZlibStream));
+
+        // Act
+        var ex = Assert.Throws<InvalidImageContentException>(() => Image.Load(png));
+
+        // Assert - catchable as the documented base type, with the original cause kept.
+        Assert.IsAssignableFrom<ImageFormatException>(ex);
+        Assert.IsType<InvalidDataException>(ex.InnerException);
+        _output.WriteLine($"Corrupt PNG IDAT on Load: {ex.Message}");
+    }
+
+    [Fact]
+    public async Task LoadAsync_with_corrupt_png_image_data_deflate_stream_throws_invalid_image_content_exception()
+    {
+        // Arrange
+        var png = BuildPng(("IDAT", CorruptZlibStream));
+        using var ms = new MemoryStream(png);
+
+        // Act
+        var ex = await Assert.ThrowsAsync<InvalidImageContentException>(
+            () => Image.LoadAsync(ms, TestContext.Current.CancellationToken));
+
+        // Assert
+        Assert.IsType<InvalidDataException>(ex.InnerException);
+    }
+
+    [Fact]
+    public void Identify_with_corrupt_png_compressed_text_deflate_stream_throws_invalid_image_content_exception()
+    {
+        // Arrange - Identify skips IDAT without inflating it, but it does inflate zTXt
+        // metadata, so a garbage zTXt payload reaches the BCL DeflateStream on this path.
+        var ztxt = new byte[] { (byte)'C', (byte)'o', (byte)'m', (byte)'m', (byte)'e', (byte)'n', (byte)'t', 0, 0 };
+        var png = BuildPng(("zTXt", [.. ztxt, .. CorruptZlibStream]));
+
+        // Act
+        var ex = Assert.Throws<InvalidImageContentException>(() => Image.Identify(png));
+
+        // Assert
+        Assert.IsAssignableFrom<ImageFormatException>(ex);
+        Assert.IsType<InvalidDataException>(ex.InnerException);
+        _output.WriteLine($"Corrupt PNG zTXt on Identify: {ex.Message}");
+    }
+
+    [Fact]
+    public async Task IdentifyAsync_with_corrupt_png_compressed_text_deflate_stream_throws_invalid_image_content_exception()
+    {
+        // Arrange
+        var ztxt = new byte[] { (byte)'C', (byte)'o', (byte)'m', (byte)'m', (byte)'e', (byte)'n', (byte)'t', 0, 0 };
+        var png = BuildPng(("zTXt", [.. ztxt, .. CorruptZlibStream]));
+        using var ms = new MemoryStream(png);
+
+        // Act
+        var ex = await Assert.ThrowsAsync<InvalidImageContentException>(
+            () => Image.IdentifyAsync(ms, TestContext.Current.CancellationToken));
+
+        // Assert
+        Assert.IsType<InvalidDataException>(ex.InnerException);
+    }
+
+    [Fact]
+    public void Load_with_corrupt_tiff_deflate_strip_throws_invalid_image_content_exception()
+    {
+        // Arrange - the TIFF encoder writes the strip data straight after the 8-byte header,
+        // so the zlib stream starts at offset 8. Keep its header and corrupt the first
+        // deflate block header.
+        byte[] encoded;
+        using (var source = new Image<Rgba32>(16, 16, new Rgba32(20, 120, 220, 255)))
+        using (var ms = new MemoryStream())
+        {
+            source.Save(ms, new TiffEncoder { Compression = TiffCompression.Deflate });
+            encoded = ms.ToArray();
+        }
+
+        Assert.Equal(0x78, encoded[8]);
+        encoded[10] = 0xFF;
+
+        // Act
+        var ex = Assert.Throws<InvalidImageContentException>(() => Image.Load(encoded));
+
+        // Assert
+        Assert.IsType<InvalidDataException>(ex.InnerException);
+        _output.WriteLine($"Corrupt TIFF deflate strip on Load: {ex.Message}");
+    }
+
+    /// <summary>
+    /// Builds a 1x1 8-bit grayscale PNG with correct chunk CRCs: the signature, IHDR, the
+    /// given extra chunks in order, and IEND.
+    /// </summary>
+    private static byte[] BuildPng(params (string Type, byte[] Data)[] chunks)
+    {
+        using var ms = new MemoryStream();
+        ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+
+        // Width 1, height 1, bit depth 8, color type 0 (grayscale), deflate, filter 0, no interlace.
+        WritePngChunk(ms, "IHDR", [0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]);
+        foreach (var (type, data) in chunks)
+        {
+            WritePngChunk(ms, type, data);
+        }
+
+        WritePngChunk(ms, "IEND", []);
+        return ms.ToArray();
+    }
+
+    private static void WritePngChunk(Stream stream, string type, byte[] data)
+    {
+        var typeAndData = new byte[4 + data.Length];
+        for (var i = 0; i < 4; i++)
+        {
+            typeAndData[i] = (byte)type[i];
+        }
+
+        data.CopyTo(typeAndData, 4);
+
+        var header = new byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(header, data.Length);
+        stream.Write(header);
+        stream.Write(typeAndData);
+
+        var crc = new byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(crc, Crc32.Calculate(typeAndData));
+        stream.Write(crc);
     }
 
     #endregion
