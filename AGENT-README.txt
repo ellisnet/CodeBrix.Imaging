@@ -173,6 +173,30 @@ KEY NAMESPACES / USINGS
     CodeBrix.Imaging.Diagnostics
         MemoryDiagnostics (leak detection for undisposed buffers).
 
+    CodeBrix.Imaging.ViewTransforms
+        ViewTransform (AgX / Apply entry points), ColorManagement (provider
+        registry), IColorTransform, IColorManagementProvider,
+        ViewTransformOptions, OutputBitDepth, AlphaOutput, DisplayEncoding.
+    CodeBrix.Imaging.ViewTransforms.Film
+        SceneLinearFilm, SceneLinearFilmLayout, FilmRowOrder, FilmAlpha.
+    CodeBrix.Imaging.ViewTransforms.Agx
+        AgxOptions, AgxParameters, AgxLook, AgxColorTransform,
+        AgxColorManagementProvider.
+    CodeBrix.Imaging.ViewTransforms.Providers
+        ColorTransformRequest, ResolvedColorTransform, ColorTransformTag,
+        ExternalProviderPolicy, ColorManagementCapabilities,
+        ColorProviderInfo, ColorManagementException.
+    CodeBrix.Imaging.ViewTransforms.Chains
+        LutChain (a view transform built from stages), LutChainStage,
+        MatrixStage, Log2ShaperStage, Lut1DStage, Lut3DStage, CdlStage,
+        DisplayEncodingStage, LinearPrimaries, ColorTransformBaker,
+        LutBakeOptions.
+    CodeBrix.Imaging.ViewTransforms.Looks
+        ColorLook, LookPlacement, LookColorTransform.
+    CodeBrix.Imaging.ViewTransforms.Luts
+        CubeLutFile (.cube read/write), CubeLut, Lut1D, Lut3D,
+        LutInterpolation, LutLayer, LutComposer, LutComposerOptions.
+
 COPY-PASTE USING BLOCKS
 -----------------------
 Most image work:
@@ -2369,6 +2393,222 @@ Source provenance is in THIRD-PARTY-NOTICES.txt.
 
 ================================================================================
 
+VIEW TRANSFORMS FOR SCENE-LINEAR RENDERS (AgX, LUT CHAINS, LOOKS)
+=================================================================
+A path tracer's film is scene-linear float data: values above 1, no display
+encoding, often premultiplied alpha and stored bottom row first. A view
+transform turns it into a display image. CodeBrix.Imaging includes a built-in,
+clean-room AgX view transform (evaluated from parameters; its defaults closely
+match the AgX view of current Blender releases, not bit-exactly), LUT chains
+built from caller-supplied stages and .cube tables, looks (CDL or LUT) placed
+before, inside or after any view transform, optional baking to a .cube, and a
+provider interface so other colour-management engines can plug in.
+CodeBrix.Imaging includes no third-party LUTs.
+
+    using CodeBrix.Imaging;
+    using CodeBrix.Imaging.PixelFormats;
+    using CodeBrix.Imaging.ViewTransforms;
+    using CodeBrix.Imaging.ViewTransforms.Agx;
+    using CodeBrix.Imaging.ViewTransforms.Film;
+
+    // float[] rgba = the renderer's film: width*height*4 floats.
+    var film = new SceneLinearFilm(rgba, width, height);    // wraps, no copy
+    using Image image = ViewTransform.AgX(film, new AgxOptions
+    {
+        Exposure = 0f,                       // stops
+        Look = AgxLook.Punchy,               // or AgxLook.None (default)
+        Display = DisplayEncoding.Srgb,      // or DisplayEncoding.DisplayP3
+        Dither = true,                       // deterministic TPDF dither
+        BitDepth = OutputBitDepth.Bits8,     // Bits16 -> Image<Rgba64>
+    });
+    image.SaveAsPng("render.png");
+    var pixels = (Image<Rgba32>)image;       // Bits8 -> Image<Rgba32>
+
+SceneLinearFilm wraps ReadOnlyMemory<float> and is never written to. Its
+SceneLinearFilmLayout defaults match the film of CodeBrix.Graphics3D.Cycles:
+4 floats per pixel (R, G, B, A), tightly packed, rows BOTTOM to top,
+PREMULTIPLIED alpha, scene-linear Rec.709, unclamped. Override with
+`new SceneLinearFilmLayout { Components = 3, RowOrder =
+FilmRowOrder.TopToBottom, Alpha = FilmAlpha.Straight, RowStride = n }`.
+Components must be 3 or 4 (1-component film throws
+ArgumentOutOfRangeException). Rows are flipped to top-down order as they are
+read. Other sources:
+
+    ViewTransform.AgX(ReadOnlySpan<float> pixels, width, height, layout, options)
+    ViewTransform.AgX(Image<RgbaVector> source, options, FilmAlpha.Straight)
+
+Input handling: exposure multiplies by 2^Exposure; premultiplied colour is
+divided by alpha (alpha 0 keeps the stored colour, no division); NaN and
+negative values become 0, values above 65504 (and +infinity) are clamped;
+alpha is clamped to 0..1 (NaN alpha becomes 0).
+
+Output: the result is returned as Image - an Image<Rgba32> for Bits8 or an
+Image<Rgba64> for Bits16 - with STRAIGHT alpha by default
+(ViewTransformOptions.Alpha = AlphaOutput.Premultiplied multiplies the encoded
+colour by alpha). sRGB output uses the piecewise sRGB curve (not a pure 2.2
+power); Display P3 uses P3 primaries with the same curve. The dither is
+computed from pixel coordinates and DitherSeed, so the same input always gives
+the same image, independent of thread count; values within half a step of
+black or white are not dithered. ViewTransformOptions.Configuration supplies
+the allocator and MaxDegreeOfParallelism (rows are processed in parallel with
+SIMD).
+
+The AgX stages: Rec.709 to Rec.2020; inset matrix (primaries pulled toward
+white and rotated); per-channel log2 encoding between MinExposure and
+MaxExposure stops around MiddleGrey; optional look; per-channel sigmoid
+(pivot, slope, toe and shoulder powers); linearisation (CurveExponent);
+partial hue restoration (HueRestoration); outset matrix; display primaries;
+display encoding. Every value is an AgxParameters property
+(`AgxParameters.Default with { Slope = 2.6f }`); matrices are derived from
+them at run time. AgxLook is an ASC CDL style grade in the log domain:
+`new AgxLook { Name = "Mine", Slope = 1.1f, Offset = -0.05f, Power = 1.0f,
+Saturation = 1.2f }`.
+
+ANY TRANSFORM, SAME OUTPUT STAGE. IColorTransform is the shared core: it
+converts straight-alpha scene-linear Rec.709 RGBA floats (already exposed and
+sanitized) to display-encoded values in place, leaves alpha alone, reports its
+ProviderId, Name and OutputEncoding, and must be safe to call from several
+threads at once. Run any implementation through the same exposure, dither and
+quantize stages with:
+
+    ViewTransform.Apply(film, transform, new ViewTransformOptions { ... })
+
+PROVIDERS AND FALLBACK POLICY. An IColorManagementProvider (Id, Name,
+IsAvailable, Detail, CreateTransform(ColorTransformRequest)) creates
+transforms its own way - for example from a configuration file named in
+ColorTransformRequest.Source plus Display, View and Look names. Register it
+explicitly (no reflection or assembly scanning; trimming and NativeAOT safe):
+
+    ColorManagement.Register(myProvider);
+    ColorManagementCapabilities caps = ColorManagement.GetCapabilities();
+    var request = new ColorTransformRequest
+    {
+        ProviderId = "my.provider", Source = "/path/config", Display = "sRGB",
+        View = "AgX", Look = null,
+    };
+    using Image image = ViewTransform.Apply(film, request,
+        ExternalProviderPolicy.PreferExternal, new AgxOptions());
+    ColorTransformTag tag = image.Metadata.ColorTransformTag;
+    // tag.ProviderId, tag.TransformName, tag.IsFallback, tag.FallbackReason
+
+ColorManagement.Resolve(request, policy, fallbackOptions) returns a
+ResolvedColorTransform (an IColorTransform plus its Tag). PreferExternal uses
+the built-in AgX transform when the requested provider is not registered, is
+unavailable, throws or returns null, and records that in the tag
+(IsFallback = true, FallbackReason). RequireExternal throws
+ColorManagementException instead - a caller who asked for a specific provider
+never silently gets a substitute. The built-in provider (Id "codebrix.agx",
+ColorManagement.BuiltInAgx) is always registered and cannot be removed.
+
+Every image produced by ViewTransform carries a ColorTransformTag in
+ImageMetadata.ColorTransformTag (copied by Clone; not written to files).
+
+LUT CHAINS. A LutChain (CodeBrix.Imaging.ViewTransforms.Chains) is a view
+transform built from stages the caller supplies, evaluated directly per pixel
+in the order given (more precise than baking). It is an ALTERNATIVE to AgX,
+never applied on top of it (AgX twice ruins the image). CodeBrix.Imaging
+includes no third-party LUTs: the tables come from the caller at run time.
+
+    using CodeBrix.Imaging.ViewTransforms.Chains;
+    using CodeBrix.Imaging.ViewTransforms.Luts;
+
+    var chain = new LutChain(new LutChainStage[]
+    {
+        MatrixStage.Conversion(LinearPrimaries.Rec709, LinearPrimaries.Rec2020),
+        new Log2ShaperStage(middleGrey: 0.18f, minExposure: -10f, maxExposure: 6.5f),
+        new Lut3DStage(CubeLutFile.ReadFile("look.cube").Lut3D),  // tetrahedral
+    }, DisplayEncoding.Srgb, name: "my look");
+    using Image image = ViewTransform.Apply(film, chain, new ViewTransformOptions());
+    // tag.ProviderId == "codebrix.lutchain" (ColorManagement.BuiltInLutChainProviderId)
+
+Stages:
+    MatrixStage(float[9] rowMajor) / MatrixStage.Conversion(from, to) / .Invert()
+        3x3 matrix; LinearPrimaries Rec709, Rec2020, DisplayP3 (D65).
+    Log2ShaperStage(middleGrey, minExposure, maxExposure, inverse)
+        x = clamp((log2(v / grey) - min) / (max - min), 0, 1); inverse decodes.
+        .Encode(v) / .Decode(x) / .CreateInverse() / LinearMinimum / LinearMaximum.
+    Lut1DStage(Lut1D)            per-channel curves, or a 1-D shaper.
+    Lut3DStage(Lut3D, LutInterpolation.Tetrahedral | Trilinear)
+    CdlStage(slope, offset, power, saturation) (or per-channel spans)
+        x = max(x * slope + offset, 0) ^ power, then saturation about Rec.709
+        luma; not clamped at 1.
+    DisplayEncodingStage(DisplayEncoding.Srgb | DisplayP3, decode: false)
+        clamp 0..1 + piecewise sRGB curve (P3: primaries converted first).
+Every stage has Sample(r, g, b, out r, out g, out b) for single colours.
+
+A BARE 3-D LUT ON SCENE-LINEAR DATA CLIPS EVERYTHING ABOVE 1.0 (the top of a
+normal table domain). For HDR input put a shaper first - Log2ShaperStage, or
+the 1-D shaper of a combined .cube - and use a table built for the shaped
+values. Each table's DOMAIN_MIN / DOMAIN_MAX (and LUT_1D_INPUT_RANGE /
+LUT_3D_INPUT_RANGE) is honoured: input is normalised through it and clamped
+to it. The chain does not infer its output encoding: pass the
+DisplayEncoding its last stage produces (default Srgb; Other for anything
+else). The first stage sees exposed, sanitized scene-linear Rec.709
+(0..65504, straight alpha); alpha is never touched. LutChain is immutable and
+thread-safe (the pipeline calls it on row bands in parallel).
+
+    LutChain.FromCubeFile("display.cube")      // table, curves, or shaper+table
+    LutChain.FromCube(CubeLutFile.Parse(text, "name"), LutInterpolation.Trilinear)
+
+.cube FILES (CodeBrix.Imaging.ViewTransforms.Luts). CubeLutFile.ReadFile /
+Read(stream) / Parse(text) return a CubeLut (Lut3D, Lut1D, or both for a
+combined shaper + table file; Title, Name, IsCombined). CubeLutFile.Write /
+ToText write a Lut3D, a Lut1D or a CubeLut (combined files are written as
+LUT_1D_SIZE + LUT_1D_INPUT_RANGE, LUT_3D_SIZE, shaper rows then table rows),
+LF line endings, invariant culture, shortest round-tripping decimals, never
+exponent notation. Lut3D.Sample / Lut1D.Sample evaluate one colour.
+LutComposer.Compose(layers) folds LutLayer tables (each with an apply-at
+percentage, 0 to 100) into one effective Lut3D over 0..1.
+
+LOOKS (CodeBrix.Imaging.ViewTransforms.Looks). A ColorLook is a CDL or a LUT
+(any LutChainStage list) plus a LookPlacement; LookColorTransform wraps ANY
+IColorTransform (AgX, a LutChain, an external provider's transform, or a
+ResolvedColorTransform) with looks:
+
+    using CodeBrix.Imaging.ViewTransforms.Looks;
+
+    var looked = new LookColorTransform(new AgxColorTransform(),
+        ColorLook.Cdl(LookPlacement.PreTransform, slope: 1.2f, name: "warm"),
+        ColorLook.FromLut(LookPlacement.PostTransform, gradeLut, name: "teal"));
+    using Image image = ViewTransform.Apply(film, looked, options);
+
+    PreTransform   scene-linear, before the view transform; the result is
+                   sanitized (negatives/NaN to 0, above 65504 clamped).
+    LogDomain      inside the view transform. AgX: one uniform CDL look
+                   becomes its AgxLook (same as AgxOptions.Look; the AgX
+                   transform must not already have a look). LutChain: the
+                   look's stages run right after the chain's first forward
+                   Log2ShaperStage. Anything else (external transforms, AgX
+                   with a LUT look, a chain without a log2 shaper) throws
+                   NotSupportedException - ask the provider for the look via
+                   ColorTransformRequest.Look instead.
+    PostTransform  display-encoded, after the view transform.
+ColorLook.Cdl(placement, slope, offset, power, saturation, name),
+ColorLook.FromLut(placement, lut3D, interpolation, name),
+ColorLook.FromCube(placement, cubeLut), new ColorLook(name, placement, stages).
+The wrapper keeps the wrapped transform's ProviderId and OutputEncoding; its
+Name (and the image tag's TransformName) appends the looks and placements,
+e.g. "... + looks warm (pre-transform), teal (post-transform)". A fallback
+recorded by ColorManagement.Resolve is kept in LookColorTransform.Tag.
+
+BAKING (optional). ColorTransformBaker.Bake(transform, options) turns ANY
+IColorTransform - a LutChain, the built-in AgX transform, a transform with
+looks - into one 1-D shaper + 3-D table (a combined CubeLut), e.g. to write a
+.cube for a GPU shader or a browser:
+
+    CubeLut baked = chain.Bake();      // or ColorTransformBaker.Bake(agx, opts)
+    CubeLutFile.Write(baked, "chain.cube");
+    LutChain again = LutChain.FromCube(baked);   // apply the bake on the CPU
+
+LutBakeOptions: LutSize (default 33, 2..129), ShaperSize (default 16384,
+2..65536), Shaper (a Log2ShaperStage giving the HDR range; default: the
+chain's own leading Log2ShaperStage, else -10..+6.5 stops around 0.18; values
+above its LinearMaximum clip), Title. The shaper samples its input linearly
+(the .cube format has no log shaper), so the bake is least precise in the
+deepest shadows; applying the stages directly is always more precise.
+
+================================================================================
+
 CONFIGURATION, MEMORY AND PARALLELISM
 =====================================
 Configuration (CodeBrix.Imaging) is the per-operation policy object.
@@ -3261,7 +3501,10 @@ It is a raster imaging + text-rasterization library. It does NOT provide:
   - General colour-management operations for arbitrary loaded images. The
     JPEG XL codec and CMYK JPEG decoding have their own managed color
     conversion; the other codecs carry ICC profile bytes without transforming
-    pixels.
+    pixels. CodeBrix.Imaging.ViewTransforms turns scene-linear float renders
+    into display images (see "VIEW TRANSFORMS FOR SCENE-LINEAR RENDERS"); it
+    does not convert loaded images between ICC profiles, and it reads only
+    .cube lookup tables (no .spi1d / .spi3d / .3dl / OCIO configurations).
   - Rich text layout beyond a single TextOptions block — no HTML/RTF, no
     tables, no inline images (TextRun gives per-range font and decoration
     only).
@@ -3467,6 +3710,16 @@ JPEG XL   (using CodeBrix.Imaging.Formats.Jxl;)
     Linear floats   new JxlEncoder { ColorEncoding = JxlColorEncodingInfo.LinearSrgb }
                     new JxlDecoder { TargetColor = JxlTargetColor.LinearSrgb }
     Raw planes      new JxlDecoder().DecodeRaw(config, stream) | encoder.EncodeRaw(raw, s)
+
+VIEW TRANSFORM   (using CodeBrix.Imaging.ViewTransforms; ...Agx; ...Film; ...Chains; ...Looks; ...Luts;)
+    Render film     ViewTransform.AgX(new SceneLinearFilm(rgba, w, h), new AgxOptions())
+    Any transform   ViewTransform.Apply(film, transform, options)
+    Provider        ColorManagement.Register(p); ViewTransform.Apply(film, request, policy)
+    LUT chain       ViewTransform.Apply(film, new LutChain(stages...), options)   (...ViewTransforms.Chains)
+    .cube file      LutChain.FromCubeFile(path) | CubeLutFile.ReadFile(path) | CubeLutFile.Write(cube, path)
+    Looks           new LookColorTransform(transform, ColorLook.Cdl(LookPlacement.PreTransform, ...))
+    Bake            ColorTransformBaker.Bake(transform) -> CubeLut (shaper + 3-D table)
+    What made it    image.Metadata.ColorTransformTag (IsFallback, FallbackReason)
 
 8BPP BMP   (using CodeBrix.Imaging.Helpers;)
     image.ExportAs8bppGrayscaleBmpFormat(stream[, matrix][, indexingMode])

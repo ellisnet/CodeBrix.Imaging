@@ -6,6 +6,7 @@ using CodeBrix.Imaging.Metadata.Profiles.Exif;
 using CodeBrix.Imaging.Metadata.Profiles.Icc;
 using CodeBrix.Imaging.Metadata.Profiles.Iptc;
 using CodeBrix.Imaging.Metadata.Profiles.Xmp;
+using CodeBrix.Imaging.ViewTransforms.Providers;
 using System;
 using System.Collections.Generic;
 
@@ -71,6 +72,7 @@ public sealed class ImageMetadata : IDeepCloneable<ImageMetadata>
         this.IccProfile = other.IccProfile?.DeepClone();
         this.IptcProfile = other.IptcProfile?.DeepClone();
         this.XmpProfile = other.XmpProfile?.DeepClone();
+        this.ColorTransformTag = other.ColorTransformTag;
         this.ExpectedFormat = other.ExpectedFormat;
     }
 
@@ -156,6 +158,14 @@ public sealed class ImageMetadata : IDeepCloneable<ImageMetadata>
     /// Gets or sets the IPTC profile.
     /// </summary>
     public IptcProfile IptcProfile { get; set; }
+
+    /// <summary>
+    /// Gets or sets the record of the view transform that produced this image from scene-linear film: which
+    /// transform and provider were used and whether a fallback replaced the requested provider. Set by
+    /// <see cref="ViewTransforms.ViewTransform"/>; <see langword="null"/> for images produced any other way. It is kept
+    /// in memory only (copied by <see cref="DeepClone"/>, not written by any encoder).
+    /// </summary>
+    public ColorTransformTag ColorTransformTag { get; set; }
 
     /// <summary>
     /// Gets or sets the image format this image is expected to be encoded in.

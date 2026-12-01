@@ -24,6 +24,7 @@ the single consumer-facing agent document, and it ships inside the .nupkg.
 
 REPOSITORY LAYOUT
 =================
+    .gitattributes          Keeps text files LF on every checkout.
     AGENT-README.txt        Consumer documentation (packed into the nupkg).
     MAINTAINER-README.txt   This file.
     EXTRAS-README.txt       Non-package content in the repo.
@@ -46,9 +47,11 @@ Extensions, Helpers, Tuples), Compression/Zlib, Diagnostics, Fonts
 Formats (Bmp, Gif, Jpeg, Jxl, Pbm, Png, Tga, Tiff, Webp), Helpers, Infrastructure,
 IO, Memory (Allocators, DiscontiguousBuffers), Metadata (Profiles/Exif, ICC,
 IPTC, XMP), PixelFormats (PixelBlenders, PixelImplementations, Utils),
-Primitives, Processing (Extensions, Processors).
+Primitives, Processing (Extensions, Processors), ViewTransforms (Agx, Chains,
+Film, Internal, Looks, Luts, Providers).
 
-The solution's "Solution Items" folder carries .gitignore, AGENT-README.txt,
+The solution's "Solution Items" folder carries .gitattributes, .gitignore,
+AGENT-README.txt,
 EXTRAS-README.txt, global.json, icon-codebrix-128.png, LICENSE,
 MAINTAINER-README.txt, README-INDEX.txt, README.md and
 THIRD-PARTY-NOTICES.txt; the "Tests" folder carries the test project.
@@ -71,9 +74,10 @@ settings:
                           SUPPORTS_HASHCODE, SUPPORTS_MATHF,
                           SUPPORTS_CODECOVERAGE
 
-Internals are exposed to the test project through an InternalsVisibleTo item
-for CodeBrix.Imaging.Tests, so security-sensitive helpers (BitWriterUtils, the
-format decoders and the decompressors) can be tested directly without
+Internals are exposed to the test project by src/CodeBrix.Imaging/
+InternalsVisibleTo.cs (InternalsVisibleTo CodeBrix.Imaging.Tests), so
+security-sensitive helpers (BitWriterUtils, the format decoders and the
+decompressors) and the view-transform internals can be tested directly without
 reflection.
 
 TESTING
@@ -470,6 +474,13 @@ NOTES
         CodeBrix.Imaging.Fonts.Rendering.TextRenderingExtensions
             (DrawText extension methods / static MeasureText helper)
         CodeBrix.Imaging.Fonts.Rendering.ImageGlyphRenderer<TPixel>
+        CodeBrix.Imaging.ViewTransforms and its Agx, Chains, Film, Looks,
+            Luts and Providers sub-namespaces (scene-linear film, the AgX
+            view transform, LUT chains, looks and baking, .cube tables, the
+            colour-management provider registry), plus
+            ImageMetadata.ColorTransformTag (a property added to the vendored
+            ImageMetadata and copied by its DeepClone; keep it when
+            re-syncing)
     Text rendering in particular is a CodeBrix addition — upstream splits it
     into a separate drawing package. Keep AGENT-README.txt loudly correct
     about the namespaces, because agents guess "CodeBrix.Imaging.Drawing"
@@ -486,6 +497,41 @@ NOTES
     which was true before those packages shipped and is now wrong and
     actively unhelpful. AGENT-README.txt pitfall 21 carries the long form;
     if the sibling package ids or bridge API change, update it here too.
+  * VIEW TRANSFORMS (ViewTransforms/). The AgX transform is a clean-room
+    implementation: the matrices are derived in code from AgxParameters
+    (inset/outset amounts and rotations of the Rec.2020 primaries in CIE
+    xy), the tone curve is a parametric sigmoid tabulated at run time, and
+    nothing is read from files. Never copy numbers, matrices, curves or LUTs
+    from Blender's colour-management folder, any AgX repository or any other
+    project's AgX code into this repository, and never embed LUT tables or
+    reference images produced by Blender: the package must keep including no
+    third-party LUTs. The default AgxParameters and AgxLook.Punchy values
+    were obtained by numerically fitting those parameters to output that
+    Blender's AgX view produced for synthetic test colours (Blender used only
+    as a black box, outside this repository); refit the same way if the
+    defaults are ever retuned. The tests are self-contained and need no
+    Blender. AgxColorTransform has a Vector<T> SIMD path and a scalar path
+    that must stay bit-identical (same operations in the same order, no fused
+    multiply-add, comparisons through explicit selects);
+    AgxColorTransformTests checks this through the internal forceScalar
+    constructor. ColorManagement is a process-wide registry with explicit
+    Register calls only - keep it free of reflection and assembly scanning so
+    trimming and NativeAOT keep working.
+  * LUTS AND LUT CHAINS (ViewTransforms/Luts, Chains, Looks). The Luts folder
+    (.cube reader/writer, Lut1D, Lut3D, LutLayer, LutComposer) is CodeBrix
+    code shared with CodeBrix.VideoPlayback, which is meant to switch to this
+    copy; keep its public API shape stable and change it in step. Never embed
+    LUT tables or commit third-party .cube files: the tests generate every
+    table in code or write tiny tables inline. LutChain stages evaluate
+    directly per pixel on planar chunks (Internal/PlanarStages); the stage set
+    is closed (LutChainStage has a private protected constructor and an
+    internal Apply). Log2ShaperStage and MatrixStage have Vector<T> paths
+    that must stay bit-identical to their scalar paths (the stage tests
+    compare them). LookColorTransform places LogDomain looks only where the
+    library can reach a log domain (AgX via AgxLook, a chain after its first
+    forward Log2ShaperStage) and refuses the rest; ViewTransform.TagFor reads
+    its Tag so a Resolve fallback survives the wrapper. ColorTransformBaker
+    bakes any IColorTransform by running Apply on the nodes of the table.
   * Image.LoadPixelData REQUIRES the IImageFormat argument in this fork; that
     divergence from upstream is deliberate.
   * The 8bpp BMP export is verified byte-for-byte against embedded reference

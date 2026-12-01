@@ -58,7 +58,7 @@
     <Product>CodeBrix.Imaging</Product>
     <Title>CodeBrix.Imaging</Title>
     <Authors>Jeremy Ellis</Authors>
-    <Description>A fully managed, cross-platform 2D image processing and font handling library for .NET. Supports BMP, GIF, JPEG, JPEG XL (JXL), PBM, PNG, TGA, TIFF, and WebP image formats, including JPEG XL lossy and lossless encoding and decoding, animation, HDR, and lossless JPEG to JPEG XL transcoding, plus image processing, filters, effects, drawing, text rendering, font handling, and image metadata.</Description>
+    <Description>A fully managed, cross-platform 2D image processing and font handling library for .NET. Supports BMP, GIF, JPEG, JPEG XL (JXL), PBM, PNG, TGA, TIFF, and WebP image formats, including JPEG XL lossy and lossless encoding and decoding, animation, HDR, and lossless JPEG to JPEG XL transcoding, plus image processing, filters, effects, drawing, text rendering, font handling, image metadata, and view transforms that turn scene-linear float renders into display images (AgX, LUT chains, .cube LUTs).</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/ellisnet/CodeBrix.Imaging</PackageProjectUrl>
     <RepositoryUrl>https://github.com/ellisnet/CodeBrix.Imaging</RepositoryUrl>
@@ -68,22 +68,12 @@
     <Copyright>Copyright (c) 2026 Jeremy Ellis and contributors</Copyright>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
-    <PackageTags>image;imaging;png;jpeg;jpg;jxl;jpegxl;jpeg-xl;gif;bmp;tiff;webp;pbm;tga;hdr;fonts;truetype;processing;resize;crop;filter;CodeBrix</PackageTags>
+    <PackageTags>image;imaging;png;jpeg;jpg;jxl;jpegxl;jpeg-xl;gif;bmp;tiff;webp;pbm;tga;hdr;fonts;truetype;processing;resize;crop;filter;color-management;view-transform;agx;lut;cube;CodeBrix</PackageTags>
   </PropertyGroup>
 
   <PropertyGroup>
     <DefineConstants>$(DefineConstants);NULLABLE_ATTRIBUTES;SUPPORTS_ENCODING_STRING;SUPPORTS_HASHCODE;SUPPORTS_MATHF;SUPPORTS_CODECOVERAGE</DefineConstants>
   </PropertyGroup>
-
-  <!--
-    Expose internal types to the test project so security-sensitive helpers
-    (e.g. BitWriterUtils and the format decoders/decompressors) can be tested
-    directly, without reflection. The SDK turns this item into an
-    [assembly: InternalsVisibleTo(...)] attribute at build time.
-  -->
-  <ItemGroup>
-    <InternalsVisibleTo Include="CodeBrix.Imaging.Tests" />
-  </ItemGroup>
 
   <ItemGroup>
     <None Include="..\..\icon-codebrix-128.png" Pack="true" PackagePath="" />

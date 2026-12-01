@@ -1,0 +1,32 @@
+# Line endings: LF, everywhere, on every platform.
+#
+# The committed text files are already LF. This only stops a checkout (for
+# example Git for Windows with core.autocrlf=true) from expanding them to CRLF,
+# which test fixtures and tooling compared byte for byte do not expect.
+* text=auto eol=lf
+
+# Never touched: images, fonts, colour profiles, raw float fixtures and other
+# binary data are declared rather than left to git's heuristic.
+*.jxl   binary
+*.npy   binary
+*.f32   binary
+*.bin   binary
+*.bmp   binary
+*.jpg   binary
+*.jpeg  binary
+*.png   binary
+*.apng  binary
+*.gif   binary
+*.webp  binary
+*.tif   binary
+*.tiff  binary
+*.tga   binary
+*.pbm   binary
+*.icc   binary
+*.ttf   binary
+*.otf   binary
+*.pdf   binary
+*.pptx  binary
+*.nupkg binary
+*.dll   binary
+*.pdb   binary

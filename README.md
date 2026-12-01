@@ -32,6 +32,7 @@ The package has no NuGet dependencies, no native libraries and no platform-speci
 * Font handling: TrueType and OpenType/CFF fonts, variable fonts, colour (COLR/CPAL) fonts, and system fonts
 * Image compositing (drawing one image onto another)
 * Color spaces and pixel formats
+* View transforms for scene-linear float renders: a built-in AgX view transform (sRGB and Display P3), LUT chains and looks with `.cube` reading, writing and baking, and a provider interface for external color management. CodeBrix.Imaging includes no third-party LUTs.
 * Image metadata (EXIF, IPTC, XMP)
 * Quantization and dithering
 * Animated GIF and JPEG XL frames
