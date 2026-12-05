@@ -119,7 +119,9 @@ KEY NAMESPACES / USINGS
     CodeBrix.Imaging.Fonts
         Font, FontFamily, FontCollection, SystemFonts, FontStyle, FontMetrics,
         FontDescription, FontRectangle, TextOptions, TextMeasurer,
-        TextRenderer, TextRun, and the layout enums (TextAlignment,
+        TextRenderer, TextRun, TextShaper and ShapedGlyph (positioned glyphs
+        for drawing text yourself), FontVariation, FontVariationAxis and
+        FontNamedInstance (variable fonts), and the layout enums (TextAlignment,
         HorizontalAlignment, VerticalAlignment, LayoutMode, WordBreaking,
         TextDirection, TextJustification, KerningMode, HintingMode,
         ColorFontSupport, TextDecorations), plus the exception types
@@ -1523,6 +1525,7 @@ FontCollection (embed your own fonts — the reliable option):
     public FontFamily Get(string name, CultureInfo culture)
     public bool TryGet(string name, out FontFamily family)
     public IEnumerable<FontFamily> GetByCulture(CultureInfo culture)
+    public bool UseLegacyEmptyGlyphLayout { get; init; }  // see EMPTY GLYPHS
     // extension methods (CodeBrix.Imaging.Fonts):
     public static FontCollection AddSystemFonts(this FontCollection collection)
     public static FontCollection AddSystemFonts(this FontCollection collection,
@@ -1558,15 +1561,151 @@ Font:
                                         TextAttributes textAttributes,
                                         ColorFontSupport support)
 
+    // Variable fonts (see VARIABLE FONTS below):
+    public Font(FontFamily family, float size, FontStyle style,
+                IEnumerable<FontVariation> variations)
+    public Font(Font prototype, IEnumerable<FontVariation> variations)
+    public IReadOnlyList<FontVariation> Variations { get; }   // as given
+    public IReadOnlyList<FontVariationAxis> VariationAxes { get; }
+    public IReadOnlyList<FontNamedInstance> NamedInstances { get; }
+
+    // One glyph by id (see SHAPED GLYPHS below):
+    public bool TryGetGlyphMetrics(ushort glyphId, out GlyphMetrics metrics)
+    public bool RenderGlyphOutline(ushort glyphId, IGlyphRenderer renderer,
+                                   Vector2 origin, float dpi)
+
+FontMetrics (font units): UnitsPerEm, Ascender, Descender, LineGap,
+LineHeight, AdvanceWidthMax, AdvanceHeightMax, XHeight, CapHeight,
+Underline/Strikeout position and size, Subscript*/Superscript* sizes and
+offsets, ItalicAngle, Description, plus VariationAxes, NamedInstances and
+Variations (the axis values an instance was made at; empty otherwise).
+XHeight and CapHeight come from the OS/2 table and are zero when the font
+does not record them.
+
     (ColorFontFormat is in CodeBrix.Imaging.Fonts; CodePoint is in
      CodeBrix.Imaging.Fonts.Unicode.)
 
 FontStyle is a [Flags] enum: Regular, Bold, Italic, BoldItalic, Underline,
 Strikeout.
 
-Supported font files: TrueType (.ttf) including variable fonts, CFF/Type2
-outlines, colour (COLR/CPAL) fonts, WOFF and WOFF2, and TrueType collections
-(.ttc) via AddCollection.
+Supported font files: TrueType (.ttf), CFF/Type2 and CFF2 outlines (.otf),
+variable fonts of both outline kinds (any instance, see VARIABLE FONTS),
+colour (COLR/CPAL) fonts, WOFF and WOFF2, and TrueType collections (.ttc)
+via AddCollection.
+
+EMPTY GLYPHS (SPACES) AND THE LEGACY LAYOUT SWITCH
+--------------------------------------------------
+An empty glyph - the space, the no-break space, thin spaces and any other
+glyph without an outline - has NO INK: a zero box at its origin, with its
+advance and side bearing from the font's horizontal metrics. It never raises
+the line and adds nothing to MeasureBounds or its character bounds beyond a
+zero-height strip, one advance wide, on the baseline (as CFF fonts always
+did). Layout is the same whatever the font was asked for before.
+
+Earlier versions laid out empty glyphs of TrueType fonts differently and in
+an ORDER-DEPENDENT way: the first empty glyph a font resolved got the box of
+glyph 0 (.notdef), every later one the font's whole bounding box. With a font
+whose bounding box reaches above its ascender (Roboto), a line containing
+such a glyph dropped by that difference (0.128 em for Roboto: about 2 px at
+16 pt, 6 px at 48 pt), and MeasureBounds / Measure / character bounds of
+text with spaces were inflated. Which texts were affected depended on the
+history of the font object.
+
+    // Reproduces the layout of earlier versions (for output pinned with them):
+    var fonts = new FontCollection { UseLegacyEmptyGlyphLayout = true };
+    var family = fonts.Add("fonts/Roboto-Regular.ttf");
+
+UseLegacyEmptyGlyphLayout (FontCollection, init-only, default false) applies
+to every font that collection loads (Add, AddCollection, AddSystemFonts - a
+legacy collection loads its own copies of the system fonts). It is a property
+of the collection, not of TextOptions, because the old behaviour lived in
+per-font state that every call shares: with it, output is identical to the
+earlier versions, including the order dependence, provided the same calls
+are made in the same order. It cannot be set on SystemFonts; use
+new FontCollection { UseLegacyEmptyGlyphLayout = true }.AddSystemFonts().
+CFF fonts are unaffected either way, and variation instances always use the
+current rule.
+
+MIGRATION NOTE for consumers that compare rendered or measured text against
+stored output: with the current default, rendered PIXELS of text whose only
+empty glyph is the ordinary space are unchanged in practice (the space was
+the font's first empty glyph). What changes: MeasureBounds, Measure and
+character bounds of text containing spaces (now ink only), and the baseline
+of text in which a font met a second kind of empty glyph (no-break or thin
+space, tab, ...) - it now sits where a fresh font put it. Re-baseline those
+references, or create the collection with UseLegacyEmptyGlyphLayout = true
+to keep them.
+
+VARIABLE FONTS
+--------------
+A variable font loaded the usual way is drawn at its DEFAULT instance and
+behaves exactly like a static font: nothing changes unless you ask for an
+instance. Ask for one by giving axis values when you create the Font:
+
+    var family = new FontCollection().Add("fonts/Roboto.ttf");   // variable
+    foreach (var axis in family.CreateFont(12).VariationAxes)
+        Console.WriteLine(axis);              // "wght 100..900 (default 400)"
+
+    var bold = new Font(family, 24, FontStyle.Regular,
+        new[] { FontVariation.Weight(700) });
+    var condensedLight = new Font(bold, new[] {
+        FontVariation.Weight(300), FontVariation.Width(80) });
+    var display = new Font(family, 24, FontStyle.Regular,
+        new[] { new FontVariation("opsz", 48) });
+
+    image.DrawText("Bold from a variable font", bold, Color.Black, 10, 10);
+
+FontVariation (readonly struct): Tag (four printable ASCII characters,
+validated), Value in the axis's own user units - the numbers the font's
+documentation and CSS font-variation-settings use (wght 700, wdth 87.5),
+NOT normalized -1..1 values. Helpers: Weight (wght), Width (wdth),
+Slant (slnt), Italic (ital), OpticalSize (opsz).
+FontVariationAxis: Tag, Name (from the font's name table), MinValue,
+DefaultValue, MaxValue, IsHidden, Clamp(value).
+FontNamedInstance: Name (e.g. "Bold"), PostScriptName (may be null),
+Coordinates - pass them straight to new Font(prototype, coordinates).
+
+Rules:
+  * Values outside an axis's range are clamped to it; tags the font has no
+    axis for are ignored; a later value for the same tag wins; axes you leave
+    out keep their default. Font.Variations is what you passed,
+    Font.FontMetrics.Variations what was applied.
+  * A non-variable font, or values that land on the default instance, give
+    exactly the font without variations (the very same FontMetrics object).
+  * Instances are cached per font and per resulting coordinates, so creating
+    many Font objects at the same axis values is cheap.
+  * Everything uses the instance: outlines, advances and side bearings
+    (HVAR, or the glyph's phantom points), font-wide metrics (MVAR: ascender,
+    descender, line gap, x-height, cap height, underline, strikeout,
+    sub/superscript), kerning and mark positioning (GPOS VariationIndex
+    deltas from the GDEF variation store), measuring (TextMeasurer), layout,
+    TextShaper and DrawText. Vertical advances take VVAR deltas when the font
+    has vertical metrics.
+  * Axis values are normalized with the font's avar table, as the OpenType
+    specification describes. TrueType outlines take gvar deltas (including
+    the interpolation of untouched points and composite component offsets);
+    CFF2 outlines evaluate blend/vsindex against the font's variation store.
+  * The prototype constructors (new Font(font, size), new Font(font, style),
+    new Font(font, size, style)) keep the prototype's variations.
+
+Limits:
+  * Instances are drawn UNHINTED: any HintingMode other than None is ignored
+    for an instance (the hinting programs are written for the default
+    outlines, and 'cvar' is not applied). The default instance hints as
+    before.
+  * GSUB/GPOS FeatureVariations (glyph swaps at given axis ranges) are not
+    applied: the default substitutions are used at every instance.
+  * COLR v1 variable paint values are not varied (the layer glyphs' outlines
+    are), and avar version 2's extra mapping is not read.
+  * In a WOFF2 file, composite glyphs keep their default outline at an
+    instance (their advances still vary); simple glyphs vary normally.
+  * Advances, side bearings, kerning and font-wide metrics are rounded to
+    whole font units, as GlyphMetrics and FontMetrics store integers;
+    outline points keep their fractional positions.
+  * Fallback fonts (TextOptions.FallbackFontFamilies) are used at their
+    default instance. Give a TextRun its own varied Font to vary a range.
+  * Instances lay out empty glyphs with the current rule even in a
+    collection created with UseLegacyEmptyGlyphLayout.
 
 TEXTOPTIONS — LAYOUT CONTROL
 ----------------------------
@@ -1644,6 +1783,71 @@ Image<TPixel>:
 Outlines are filled with the NON-ZERO WINDING rule (so a glyph counter — the
 hole in an 'o' — comes from an oppositely-wound contour), and coverage is
 alpha-blended over the destination.
+
+SHAPED GLYPHS AND SINGLE-GLYPH OUTLINES (TextShaper)
+----------------------------------------------------
+For drawing text yourself (a glyph atlas, a GPU renderer), shape once and
+then fetch each distinct glyph's outline by font and glyph id:
+
+    public static IReadOnlyList<ShapedGlyph> TextShaper.ShapeText(
+        string text, TextOptions options)              // also ReadOnlySpan<char>
+
+ShapedGlyph (readonly struct), in layout order:
+    Font Font            the font the glyph belongs to: the run's font, or the
+                         fallback font that supplied it
+    ushort GlyphId       index into Font (0 = .notdef)
+    float X, Y           the glyph origin in pixels, y DOWN, unrounded, in the
+                         TextOptions.Origin space: pen position on the
+                         baseline plus any GPOS placement - exactly where
+                         TextRenderer/DrawText draws that glyph
+    float AdvanceX/Y     advance in pixels, including kerning
+    float BaselineY      the line's baseline (Y - BaselineY = vertical
+                         placement relative to the baseline)
+    int StringIndex      UTF-16 index of the first character of the cluster
+    CodePoint CodePoint  the character the glyph was laid out for
+    GlyphType GlyphType  Standard | Fallback (no glyph for the character) |
+                         ColrLayer (colour layers share one position)
+    bool IsNotDef        GlyphId == 0
+    int LineIndex        0 for the first line laid out
+    Vector2 Scale        pixels per font unit the glyph is drawn at:
+                         Size * Dpi / (72 * UnitsPerEm), except in a
+                         Subscript/Superscript TextRun, where it is smaller
+                         (and may differ between x and y)
+
+It uses the same layout as DrawText and TextMeasurer: GSUB substitutions,
+kerning (TextOptions.KerningMode), mark positioning, TextOptions.FeatureTags,
+bidi, wrapping, alignment, fallback fonts, Dpi (pixels = points * Dpi / 72)
+and variation instances. New lines produce no glyphs. There is no letter
+spacing option in TextOptions.
+
+    var options = new TextOptions(font) { KerningMode = KerningMode.Normal };
+    foreach (var g in TextShaper.ShapeText("Typography", options))
+    {
+        if (!atlas.Contains(g.Font, g.GlyphId))
+        {
+            g.Font.TryGetGlyphMetrics(g.GlyphId, out var m);   // font units
+            g.Font.RenderGlyphOutline(g.GlyphId, myRecorder,
+                                      Vector2.Zero, options.Dpi);
+        }
+        DrawFromAtlas(g.Font, g.GlyphId, g.X, g.Y);
+    }
+
+Font.RenderGlyphOutline(glyphId, renderer, origin, dpi) sends one glyph's
+UNHINTED outline to an IGlyphRenderer: BeginGlyph, then per contour
+BeginFigure / MoveTo / LineTo / QuadraticBezierTo (TrueType) or
+CubicBezierTo (CFF/CFF2) / EndFigure, then EndGlyph. Coordinates are pixels,
+y down, glyph origin at `origin`, scale Size * dpi / (72 * UnitsPerEm) per
+font unit - so a Font whose Size is FontMetrics.UnitsPerEm, drawn at dpi 72,
+gives font units with y negated. It returns false when the font has no such
+glyph id. GlyphRendererParameters.CodePoint is U+FFFD (there is no source
+character); colour layers are not expanded. It always draws at the Font's
+own size: for a glyph whose ShapedGlyph.Scale differs (sub/superscript),
+scale its points by Scale / (Size * dpi / (72 * UnitsPerEm)) about the
+origin.
+Font.TryGetGlyphMetrics(glyphId, out GlyphMetrics) gives that glyph's
+AdvanceWidth/Height, Left/Right/Top/BottomSideBearing, Width, Height and
+UnitsPerEm, in font units. Font-wide metrics (UnitsPerEm, Ascender,
+Descender, LineGap, CapHeight, XHeight) are on Font.FontMetrics.
 
 ================================================================================
 
@@ -2802,7 +3006,8 @@ CodeBrix.Imaging.Fonts
     IFontCollection, IReadOnlyFontCollection, IReadOnlySystemFontCollection
                                        the collection contracts behind
                                        FontCollection and SystemFonts.
-    FontMetrics                        ascender/descender/line-gap and the
+    FontMetrics                        ascender/descender/line-gap, x-height,
+                                       cap height, variation axes and the
                                        glyph tables for a face.
     GlyphMetrics, Glyph, GlyphBounds, GlyphColor, GlyphRendererParameters,
     GlyphType (Fallback | Standard | ColrLayer)
@@ -3467,6 +3672,16 @@ COMMON PITFALLS TO AVOID
     buffer; dispose it after presenting, or the reader's memory grows with
     every retained frame.
 
+24. DO NOT pass normalized (-1..1) values to FontVariation. Values are in the
+    axis's own units - FontVariation.Weight(700), not 0.6 - and are clamped
+    to the axis range, so a normalized value silently becomes the axis
+    minimum or a near-default instance. Read Font.VariationAxes for ranges.
+
+25. DO NOT expect a variation instance to be hinted, or a static font's
+    "Bold" face to be picked by FontVariation.Weight(700). HintingMode is
+    ignored for instances, and variation values only apply to a font that
+    has the matching axis (FontStyle still selects faces in a family).
+
 ================================================================================
 
 WHAT THIS PACKAGE DOES NOT DO
@@ -3570,6 +3785,21 @@ Feature-to-test-file map (all paths under tests/CodeBrix.Imaging.Tests/):
 
   The glyph rasterizer — non-zero winding fill, counters, alpha blending:
     Fonts/ImageGlyphRendererTests.cs
+
+  Variable fonts — axes, named instances, instances by axis values,
+  clamping, default-instance identity, advances, outlines, MVAR metrics,
+  kerning and mark positions per instance, TrueType and CFF2 fonts:
+    Fonts/VariableFontTests.cs
+    (decoder details: Fonts/Variations/*Tests.cs, Fonts/Cff/CffGlyphDataTests.cs)
+
+  TextShaper positioned glyphs, Font.RenderGlyphOutline and
+  Font.TryGetGlyphMetrics, including an atlas-style usage example:
+    Fonts/TextShaperTests.cs
+  (mark and sub/superscript placement in TextRenderer, glyph boxes and
+  TextShaper: Fonts/GlyphPlacementTests.cs)
+
+  Empty glyphs (spaces) and FontCollection.UseLegacyEmptyGlyphLayout:
+    Fonts/EmptyGlyphLayoutTests.cs
 
   8bpp grayscale BMP export against byte-exact reference files, for both
   indexing modes and all four colour matrices:

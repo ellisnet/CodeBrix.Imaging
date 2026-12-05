@@ -22,7 +22,7 @@ public static class FontCollectionExtensions
         // This cast is safe because our underlying SystemFontCollection implements
         // both interfaces separately.
         foreach (var metric in (IReadOnlyFontMetricsCollection)SystemFonts.Collection)
-            ((IFontMetricsCollection)collection).AddMetrics(metric);
+            ((IFontMetricsCollection)collection).AddMetrics(ForCollection(collection, metric));
 
         collection.AddSearchDirectories(SystemFonts.Collection.SearchDirectories);
 
@@ -45,11 +45,20 @@ public static class FontCollectionExtensions
         {
             var currentMatch = match(metric);
             isMatch |= currentMatch;
-            if (currentMatch) ((IFontMetricsCollection)collection).AddMetrics(metric);
+            if (currentMatch) ((IFontMetricsCollection)collection).AddMetrics(ForCollection(collection, metric));
         }
 
         if (isMatch) collection.AddSearchDirectories(SystemFonts.Collection.SearchDirectories);
 
         return collection;
     }
+
+    /// <summary>
+    ///     CodeBrix: a collection that uses the empty-glyph layout of earlier versions gets its own, separately loaded
+    ///     copy of each system font, so the shared system fonts keep the default layout.
+    /// </summary>
+    private static FontMetrics ForCollection(FontCollection collection, FontMetrics metric)
+        => collection.UseLegacyEmptyGlyphLayout && metric is FileFontMetrics file
+            ? new FileFontMetrics(file.Description, file.Path, file.Offset, true)
+            : metric;
 }

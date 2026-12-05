@@ -21,9 +21,21 @@ internal class GlyphTable : Table
 
     public int GlyphCount => loaders.Length;
 
+    /// <summary>
+    ///     Gets or sets a value indicating whether empty glyphs follow the upstream rule that earlier versions used
+    ///     (order-dependent boxes; see EmptyGlyphLoader) instead of the zero box. Set before any glyph is read.
+    /// </summary>
+    internal bool LegacyEmptyGlyphs { get; set; }
+
     internal GlyphVector GetGlyph(int index)
     {
         return loaders[index].CreateGlyph(this);
+    }
+
+    // CodeBrix: the raw loader of a glyph, for building variation instances without touching the loaders' state.
+    internal GlyphLoader GetLoader(int index)
+    {
+        return loaders[index];
     }
 
     public static GlyphTable Load(FontReader reader)

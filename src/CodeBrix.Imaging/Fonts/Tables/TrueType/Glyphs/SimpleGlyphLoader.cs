@@ -39,8 +39,25 @@ internal class SimpleGlyphLoader : GlyphLoader
 
     public override GlyphVector CreateGlyph(GlyphTable table)
     {
+        // CodeBrix: a glyph record with no contours is an empty glyph like any other (see EmptyGlyphLoader);
+        // upstream computed an inverted, infinite box for it when its header box was zero.
+        if (xs.Length == 0 && !table.LegacyEmptyGlyphs) return GlyphVector.EmptyWithoutInk();
+
         return new GlyphVector(Convert(xs, ys), onCurves, endPoints, bounds, instructions);
     }
+
+    // CodeBrix: read-only access to the raw outline for applying 'gvar' deltas to a variation instance.
+    internal short[] Xs => xs;
+
+    internal short[] Ys => ys;
+
+    internal bool[] OnCurves => onCurves;
+
+    internal ushort[] EndPoints => endPoints;
+
+    internal byte[] Instructions => instructions;
+
+    internal Bounds Bounds => bounds;
 
     private static Vector2[] Convert(short[] xs, short[] ys)
     {

@@ -20,6 +20,16 @@ internal readonly struct ValueRecord
     /// <param name="reader">The big endian binary reader.</param>
     /// <param name="valueFormat">Defines the types of data in the ValueRecord.</param>
     public ValueRecord(BigEndianBinaryReader reader, ValueFormat valueFormat)
+        : this(reader, valueFormat, -1)
+    {
+    }
+
+    /// <summary>
+    /// Reads a value record; with the position of its parent table (<paramref name="parentOffset"/> &gt;= 0) any
+    /// VariationIndex tables its device offsets point at are resolved too, so a variation instance can add their
+    /// deltas. Ordinary (hinting) Device tables are ignored, as before.
+    /// </summary>
+    public ValueRecord(BigEndianBinaryReader reader, ValueFormat valueFormat, long parentOffset)
     {
         // +----------+------------------+--------------------------------------------------------------------------------------+
         // | Type     | Name             | Description                                                                          |
@@ -71,6 +81,19 @@ internal readonly struct ValueRecord
         YPlacementDeviceOffset = (valueFormat & ValueFormat.YPlacementDevice) != 0 ? reader.ReadInt16() : (short)0;
         XAdvanceDeviceOffset = (valueFormat & ValueFormat.XAdvanceDevice) != 0 ? reader.ReadInt16() : (short)0;
         YAdvanceDeviceOffset = (valueFormat & ValueFormat.YAdvanceDevice) != 0 ? reader.ReadInt16() : (short)0;
+
+        Variations = null;
+        if (parentOffset >= 0
+            && (XPlacementDeviceOffset != 0 || YPlacementDeviceOffset != 0 || XAdvanceDeviceOffset != 0
+                || YAdvanceDeviceOffset != 0))
+        {
+            var xPlacement = DeviceTable.ReadVariationIndex(reader, parentOffset, (ushort)XPlacementDeviceOffset);
+            var yPlacement = DeviceTable.ReadVariationIndex(reader, parentOffset, (ushort)YPlacementDeviceOffset);
+            var xAdvance = DeviceTable.ReadVariationIndex(reader, parentOffset, (ushort)XAdvanceDeviceOffset);
+            var yAdvance = DeviceTable.ReadVariationIndex(reader, parentOffset, (ushort)YAdvanceDeviceOffset);
+            if ((xPlacement & yPlacement & xAdvance & yAdvance) != DeviceTable.NoVariationIndex)
+                Variations = new ValueRecordVariations(xPlacement, yPlacement, xAdvance, yAdvance);
+        }
     }
 
     public short XPlacement { get; }
@@ -88,4 +111,27 @@ internal readonly struct ValueRecord
     public short XAdvanceDeviceOffset { get; }
 
     public short YAdvanceDeviceOffset { get; }
+
+    /// <summary>Gets the VariationIndex of each value, or null when the record has none.</summary>
+    public ValueRecordVariations Variations { get; }
+}
+
+/// <summary>The packed (outer &lt;&lt; 16 | inner) VariationIndex of each value of a <see cref="ValueRecord"/>.</summary>
+internal sealed class ValueRecordVariations
+{
+    public ValueRecordVariations(uint xPlacement, uint yPlacement, uint xAdvance, uint yAdvance)
+    {
+        XPlacement = xPlacement;
+        YPlacement = yPlacement;
+        XAdvance = xAdvance;
+        YAdvance = yAdvance;
+    }
+
+    public uint XPlacement { get; }
+
+    public uint YPlacement { get; }
+
+    public uint XAdvance { get; }
+
+    public uint YAdvance { get; }
 }

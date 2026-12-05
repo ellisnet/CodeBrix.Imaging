@@ -121,9 +121,19 @@ public abstract class GlyphMetrics
     /// <inheritdoc cref="FontMetrics.ScaleFactor" />
     public Vector2 ScaleFactor { get; protected set; }
 
+    /// <summary>
+    ///     Gets or sets the glyph's displacement from its pen position in font units, x right and Y DOWN: GPOS
+    ///     placements are stored negated, sub/superscript and vertical decomposition shifts as they are.
+    /// </summary>
     internal Vector2 Offset { get; set; }
 
     internal TextRun? TextRun { get; set; }
+
+    /// <summary>
+    ///     Gets or sets the font a laid-out clone came from (the run's font, or the fallback font that supplied the
+    ///     glyph); null on cached, un-laid-out metrics.
+    /// </summary>
+    internal Font SourceFont { get; set; }
 
     /// <summary>
     ///     Gets the glyph Id.
@@ -185,7 +195,9 @@ public abstract class GlyphMetrics
         var scale = new Vector2(scaledPointSize) / ScaleFactor;
         var bounds = Bounds;
         var size = bounds.Size() * scale;
-        var loc = (new Vector2(bounds.Min.X, bounds.Max.Y) + Offset) * scale * MirrorScale;
+        // CodeBrix: Offset is y-down (as the renderers apply it), so its y is subtracted in font space before the
+        // mirror; upstream added it, which put the boxes of sub/superscript glyphs on the wrong side.
+        var loc = (new Vector2(bounds.Min.X + Offset.X, bounds.Max.Y - Offset.Y)) * scale * MirrorScale;
         loc = origin + loc;
 
         return new FontRectangle(loc.X, loc.Y, size.X, size.Y);

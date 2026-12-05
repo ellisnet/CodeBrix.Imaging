@@ -83,8 +83,14 @@ internal struct GlyphTableEntry
         for (var i = 0; i < controlPoints.Length; i++)
             controlPoints[i] = Vector2.Transform(src.ControlPoints[i], matrix);
 
-        return new GlyphTableEntry(controlPoints, src.OnCurves, src.EndPoints, Bounds.Transform(src.Bounds, matrix),
-            src.Instructions);
+        var transformed = new GlyphTableEntry(controlPoints, src.OnCurves, src.EndPoints,
+            Bounds.Transform(src.Bounds, matrix), src.Instructions);
+
+        // CodeBrix: an entry without points keeps its (transformed) box even when that box is the zero box of an
+        // empty glyph; the constructor would otherwise compute an inverted, infinite box from no points.
+        if (controlPoints.Length == 0) transformed.Bounds = Bounds.Transform(src.Bounds, matrix);
+
+        return transformed;
     }
 
     /// <summary>
@@ -132,7 +138,12 @@ internal struct GlyphTableEntry
         var newBounds = new Bounds(sourceBounds.Min.X, sourceBounds.Min.Y, sourceBounds.Max.X, sourceBounds.Max.Y);
 
         // Instructions remain untouched.
-        return new GlyphTableEntry(controlPoints, onCurves, endPoints, newBounds, src.Instructions);
+        var clone = new GlyphTableEntry(controlPoints, onCurves, endPoints, newBounds, src.Instructions);
+
+        // CodeBrix: keep the zero box of an empty glyph (see Transform).
+        if (controlPoints.Length == 0) clone.Bounds = newBounds;
+
+        return clone;
     }
 
     private static Bounds CalculateBounds(Vector2[] controlPoints)

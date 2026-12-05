@@ -362,7 +362,9 @@ internal static class TextLayout
                     scaledLineAdvance,
                     advanceX,
                     advanceY,
-                    i == 0));
+                    i == 0,
+                    data.Offset,
+                    index));
             }
 
             location.X += data.ScaledAdvance;
@@ -487,7 +489,9 @@ internal static class TextLayout
                     scaledMaxLineHeight,
                     advanceX,
                     advanceY,
-                    i == 0));
+                    i == 0,
+                    data.Offset,
+                    index));
             }
 
             location.Y += data.ScaledAdvance;

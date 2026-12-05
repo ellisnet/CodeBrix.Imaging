@@ -53,6 +53,21 @@ internal struct GlyphVector
     }
 
     /// <summary>
+    ///     CodeBrix: the glyph of an empty glyph (a space): no outline and a zero box at the origin - no ink. (Empty()
+    ///     cannot express a zero box: a default box makes the entry compute one from its points, which for no points
+    ///     is an inverted, infinite box.)
+    /// </summary>
+    public static GlyphVector EmptyWithoutInk()
+    {
+        var entry = new GlyphTableEntry(Array.Empty<Vector2>(), Array.Empty<bool>(), Array.Empty<ushort>(),
+            new Bounds(0, 0, 1, 1), Array.Empty<byte>())
+        {
+            Bounds = default
+        };
+        return new GlyphVector(new List<GlyphTableEntry> { entry });
+    }
+
+    /// <summary>
     ///     Transforms a glyph vector by a specified 3x2 matrix.
     /// </summary>
     /// <param name="src">The glyph vector to transform.</param>
@@ -211,6 +226,14 @@ internal struct GlyphVector
     ///     Returns a value indicating whether the current instance is empty.
     /// </summary>
     /// <returns>The <see cref="bool" /> indicating the result.</returns>
+    // CodeBrix: entry access for applying 'gvar' deltas to a variation instance.
+    internal int EntryCount => entries?.Count ?? 0;
+
+    internal GlyphTableEntry GetEntry(int index)
+    {
+        return entries[index];
+    }
+
     public bool HasValue()
     {
         return entries?[0].ControlPoints.Length > 0;

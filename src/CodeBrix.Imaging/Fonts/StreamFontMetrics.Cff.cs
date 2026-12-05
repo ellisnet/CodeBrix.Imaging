@@ -8,6 +8,7 @@ using CodeBrix.Imaging.Fonts.Tables.General.Colr;
 using CodeBrix.Imaging.Fonts.Tables.General.Kern;
 using CodeBrix.Imaging.Fonts.Tables.General.Name;
 using CodeBrix.Imaging.Fonts.Tables.General.Post;
+using CodeBrix.Imaging.Fonts.Tables.Variations;
 using CodeBrix.Imaging.Fonts.Unicode;
 
 namespace CodeBrix.Imaging.Fonts;
@@ -61,7 +62,7 @@ internal partial class StreamFontMetrics
             Cpal = cpal
         };
 
-        return new StreamFontMetrics(tables);
+        return new StreamFontMetrics(tables, FontVariationTables.TryCreate(reader, name));
     }
 
     private GlyphMetrics CreateCffGlyphMetrics(
@@ -75,18 +76,31 @@ internal partial class StreamFontMetrics
         var htmx = tables.Htmx;
         var vtmx = tables.Vmtx;
 
-        var vector = cff.GetGlyph(glyphId);
-        var bounds = vector.GetBounds();
-        var advanceWidth = htmx.GetAdvancedWidth(glyphId);
-        var lsb = htmx.GetLeftSideBearing(glyphId);
-
-        // Provide a default for the advance height. This is overwritten for vertical fonts.
-        var advancedHeight = (ushort)(Ascender - Descender);
-        var tsb = (short)(Ascender - bounds.Max.Y);
-        if (vtmx != null)
+        CffGlyphData vector;
+        Bounds bounds;
+        ushort advanceWidth;
+        short lsb;
+        ushort advancedHeight;
+        short tsb;
+        if (variationInstance is not null)
         {
-            advancedHeight = vtmx.GetAdvancedHeight(glyphId);
-            tsb = vtmx.GetTopSideBearing(glyphId);
+            GetVariedCffGlyph(glyphId, out vector, out bounds, out advanceWidth, out lsb, out advancedHeight, out tsb);
+        }
+        else
+        {
+            vector = cff.GetGlyph(glyphId);
+            bounds = vector.GetBounds();
+            advanceWidth = htmx.GetAdvancedWidth(glyphId);
+            lsb = htmx.GetLeftSideBearing(glyphId);
+
+            // Provide a default for the advance height. This is overwritten for vertical fonts.
+            advancedHeight = (ushort)(Ascender - Descender);
+            tsb = (short)(Ascender - bounds.Max.Y);
+            if (vtmx != null)
+            {
+                advancedHeight = vtmx.GetAdvancedHeight(glyphId);
+                tsb = vtmx.GetTopSideBearing(glyphId);
+            }
         }
 
         GlyphColor? color = null;
@@ -127,18 +141,31 @@ internal partial class StreamFontMetrics
         var htmx = tables.Htmx;
         var vtmx = tables.Vmtx;
 
-        var vector = cff.GetGlyph(glyphId);
-        var bounds = vector.GetBounds();
-        var advanceWidth = htmx.GetAdvancedWidth(glyphId);
-        var lsb = htmx.GetLeftSideBearing(glyphId);
-
-        // Provide a default for the advance height. This is overwritten for vertical fonts.
-        var advancedHeight = (ushort)(Ascender - Descender);
-        var tsb = (short)(Ascender - bounds.Max.Y);
-        if (vtmx != null)
+        CffGlyphData vector;
+        Bounds bounds;
+        ushort advanceWidth;
+        short lsb;
+        ushort advancedHeight;
+        short tsb;
+        if (variationInstance is not null)
         {
-            advancedHeight = vtmx.GetAdvancedHeight(glyphId);
-            tsb = vtmx.GetTopSideBearing(glyphId);
+            GetVariedCffGlyph(glyphId, out vector, out bounds, out advanceWidth, out lsb, out advancedHeight, out tsb);
+        }
+        else
+        {
+            vector = cff.GetGlyph(glyphId);
+            bounds = vector.GetBounds();
+            advanceWidth = htmx.GetAdvancedWidth(glyphId);
+            lsb = htmx.GetLeftSideBearing(glyphId);
+
+            // Provide a default for the advance height. This is overwritten for vertical fonts.
+            advancedHeight = (ushort)(Ascender - Descender);
+            tsb = (short)(Ascender - bounds.Max.Y);
+            if (vtmx != null)
+            {
+                advancedHeight = vtmx.GetAdvancedHeight(glyphId);
+                tsb = vtmx.GetTopSideBearing(glyphId);
+            }
         }
 
         return new CffGlyphMetrics(

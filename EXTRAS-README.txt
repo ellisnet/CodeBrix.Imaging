@@ -67,6 +67,17 @@ FONTS USED BY THE TESTS
   NotoColorEmoji-Regular.ttf
       A colour (COLR/CPAL) font, used to exercise colour-glyph rendering and
       the forceMonoColor switch on DrawText.
+  RobotoVariable/Roboto.ttf (with OFL.txt)
+      A TrueType variable font (wght and wdth axes; avar, gvar, HVAR and
+      GPOS variations), used by the variable-font and TextShaper tests.
+  SourceCodeProCff2/SourceCodeVF-Upright.otf (with LICENSE.md)
+  SourceSerif4Cff2/SourceSerif4Variable-Roman.otf (with LICENSE.md)
+      CFF2 variable fonts (one and two axes; blend, HVAR, MVAR and GPOS
+      variations), used by the variable-font tests.
+
+Each font in its own folder keeps its licence file beside it; see
+THIRD-PARTY-NOTICES.txt for their sources. None of the test fonts is ever
+packed into the NuGet package.
 
 They are embedded so the text tests run on hosts with no system fonts
 installed. Tests that specifically need SYSTEM fonts skip themselves when the

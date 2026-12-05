@@ -141,6 +141,17 @@ Release even after step 1 - run them in Debug.
 Some font tests skip themselves when the host has no system fonts installed
 (containers, minimal CI images). A skipped font test is not a failure.
 
+The variable-font tests (Fonts/VariableFontTests.cs, Fonts/Variations,
+Fonts/Cff/CffGlyphDataTests.cs) use the variable fonts embedded under
+SampleFiles/fonts/RobotoVariable, SourceCodeProCff2 and SourceSerif4Cff2,
+each with its own licence file. Their expected numbers (advances, outline
+extremes, kerning, anchor offsets, MVAR metrics) were computed once with
+fontTools outside the repository and are written into the tests; running
+the tests needs no tools. Decoder tests use small hand-built byte arrays.
+If a variable-font change makes one of those numbers move, recompute it
+from the font with an independent implementation rather than copying the
+new output into the test.
+
 JPEG XL TESTS AND FIXTURE TOOLS
 ===============================
 All JPEG XL tests, including conformance, timing and size/quality checks, are
@@ -279,7 +290,10 @@ GenerateCmsFixtures takes the repository root and the skcms-reference path.
 PACKAGING AND PUBLISHING
 ========================
 GeneratePackageOnBuild is true, so `dotnet build` produces the .nupkg; there
-is no separate pack script or pack driver.
+is no separate pack script or pack driver. `dotnet pack` works too and builds
+first: the csproj turns GeneratePackageOnBuild off while `dotnet pack` runs,
+because NuGet's Pack target never builds a project that has it on (that was
+the NU5026 "file to be packed was not found" failure).
 
 The version is date-stamped and computed from System.DateTime.UtcNow at build
 time, in this shape:
@@ -474,6 +488,14 @@ NOTES
         CodeBrix.Imaging.Fonts.Rendering.TextRenderingExtensions
             (DrawText extension methods / static MeasureText helper)
         CodeBrix.Imaging.Fonts.Rendering.ImageGlyphRenderer<TPixel>
+        Variable-font instances: FontVariation, FontVariationAxis,
+            FontNamedInstance, the Font(family, size, style, variations) and
+            Font(prototype, variations) constructors, Font.Variations /
+            VariationAxes / NamedInstances, and FontMetrics.VariationAxes /
+            NamedInstances / Variations / XHeight / CapHeight
+        TextShaper.ShapeText + ShapedGlyph, Font.TryGetGlyphMetrics and
+            Font.RenderGlyphOutline (positioned glyphs and single-glyph
+            outlines for callers that draw text themselves)
         CodeBrix.Imaging.ViewTransforms and its Agx, Chains, Film, Looks,
             Luts and Providers sub-namespaces (scene-linear film, the AgX
             view transform, LUT chains, looks and baking, .cube tables, the
@@ -532,6 +554,65 @@ NOTES
     forward Log2ShaperStage) and refuses the rest; ViewTransform.TagFor reads
     its Tag so a Resolve fallback survives the wrapper. ColorTransformBaker
     bakes any IColorTransform by running Apply on the nodes of the table.
+  * VARIABLE FONTS (Fonts/Tables/Variations, Fonts/StreamFontMetrics.
+    Variations.cs, Fonts/Tables/Cff/Cff2Parser.cs) are CodeBrix code written
+    from the OpenType specification; upstream v1.0.0-beta18 read no variation
+    data and threw NotSupportedException for CFF2. The design is opt-in by
+    construction: loading a font only copies the raw bytes of its variation
+    tables (fvar, avar, gvar, HVAR, VVAR, MVAR, GDEF) and parses them on first
+    use, so a font used without variation values never runs variation code. An
+    instance is a separate StreamFontMetrics sharing the base font's parsed
+    tables, with its own glyph caches, cached per normalized coordinates;
+    values that land on the default instance return the base metrics object
+    itself. Instances are drawn unhinted (no 'cvar'); GSUB/GPOS
+    FeatureVariations, COLR v1 variable paints and avar version 2 are not
+    applied; WOFF2 composite glyphs keep their default outline. GPOS value
+    records and format 3 anchors now resolve VariationIndex device tables at
+    load (hinting Device tables are still ignored). Keep all of this when
+    re-syncing the vendored font code.
+  * Other CodeBrix divergences in the vendored font code (bug fixes; keep
+    them when re-syncing):
+      - OS2Table reads ulCodePageRange1/2 as uint32 (upstream read uint16,
+        which shifted sxHeight, sCapHeight and every later field).
+      - TrueTypeInterpreter sizes its stack at maxp.maxStackElements + 32 like
+        FreeType (unhinted fonts declare 0 but their 'prep' pushes values, so
+        any HintingMode other than None threw "stack overflow" for them).
+      - The composite-glyph WE_HAVE_A_SCALE flag sets M22 (upstream set M21,
+        which sheared such components instead of scaling them vertically),
+        in CompositeGlyphLoader and Woff2Utils.
+      - GlyphMetrics.Offset is y-DOWN everywhere: the renderers, decorations,
+        sub/superscript and vertical decomposition always used it that way,
+        so GlyphPositioningCollection.UpdatePosition stores GPOS placements
+        (y-up) negated and GetBoundingBox subtracts the y. Upstream stored GPOS
+        placements unchanged, which drew every vertical mark attachment
+        mirrored about its anchor (a mark meant to sit higher drawn lower), and
+        added the y in GetBoundingBox, which put the boxes of sub/superscript
+        glyphs on the wrong side of the baseline.
+      - AnchorFormat2 (contour-point anchors, used when hinting) looks the
+        point up by glyph id instead of code point.
+      - AdvancedTypographicUtils.Match stops below index 0, so a chained
+        context rule whose backtrack reaches before the first glyph no longer
+        throws ArgumentOutOfRangeException.
+  * EMPTY GLYPHS (closed; Jeremy's ruling: fixed rule by default, old rule
+    opt-in). Upstream's EmptyGlyphLoader handed the FIRST empty glyph a font
+    resolved (usually the space) the outline and box of glyph 0 and every
+    later one the font's head box, whose negative top side bearing raised the
+    line - layout depended on the order glyphs were first requested.
+    Upstream also computed an inverted, infinite box for a glyf record with
+    zero contours. Now every empty glyph (EmptyGlyphLoader, or a zero-contour
+    SimpleGlyphLoader) is GlyphVector.EmptyWithoutInk(): no points, a zero
+    box at the origin, kept through Transform/DeepClone (GlyphTableEntry no
+    longer recomputes a box for an entry without points). That matches what
+    CFF fonts already produced. The upstream rule survives behind
+    GlyphTable.LegacyEmptyGlyphs, switched on per font by
+    FontCollection.UseLegacyEmptyGlyphLayout (init-only; FileFontMetrics
+    carries it into its lazy load; AddSystemFonts gives a legacy collection
+    its own FileFontMetrics copies). It is a collection setting rather than a
+    TextOptions property because the old behaviour is per-font state shared
+    by every call (the loader's flag and the glyph caches), which a per-call
+    option could not reproduce. Variation instances always use the new rule.
+    Tests: Fonts/EmptyGlyphLayoutTests.cs, Fonts/TrueType/
+    EmptyGlyphLoaderTests.cs.
   * Image.LoadPixelData REQUIRES the IImageFormat argument in this fork; that
     divergence from upstream is deliberate.
   * The 8bpp BMP export is verified byte-for-byte against embedded reference

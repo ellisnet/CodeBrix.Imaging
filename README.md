@@ -28,8 +28,8 @@ The package has no NuGet dependencies, no native libraries and no platform-speci
 * Image processing: resizing, cropping, rotating, flipping, and more
 * Filters: brightness, contrast, saturation, hue, grayscale, sepia, and more
 * Effects: Gaussian blur, Bokeh blur, edge detection, and more
-* Text rendering directly onto images, with `DrawText` and `MeasureText`
-* Font handling: TrueType and OpenType/CFF fonts, variable fonts, colour (COLR/CPAL) fonts, and system fonts
+* Text rendering directly onto images, with `DrawText` and `MeasureText`, or shaped into positioned glyphs with `TextShaper`
+* Font handling: TrueType and OpenType/CFF and CFF2 fonts, variable fonts at any instance, colour (COLR/CPAL) fonts, and system fonts
 * Image compositing (drawing one image onto another)
 * Color spaces and pixel formats
 * View transforms for scene-linear float renders: a built-in AgX view transform (sRGB and Display P3), LUT chains and looks with `.cube` reading, writing and baking, and a provider interface for external color management. CodeBrix.Imaging includes no third-party LUTs.

@@ -17,6 +17,12 @@ internal sealed class Class1Record
     public static Class1Record Load(BigEndianBinaryReader reader, int class2Count, ValueFormat valueFormat1,
         ValueFormat valueFormat2)
     {
+        return Load(reader, class2Count, valueFormat1, valueFormat2, -1);
+    }
+
+    public static Class1Record Load(BigEndianBinaryReader reader, int class2Count, ValueFormat valueFormat1,
+        ValueFormat valueFormat2, long parentOffset)
+    {
         // +--------------+----------------------------+---------------------------------------------+
         // | Type         | Name                       | Description                                 |
         // +==============+============================+=============================================+
@@ -25,7 +31,7 @@ internal sealed class Class1Record
         // +--------------+----------------------------+---------------------------------------------+
         var class2Records = new Class2Record[class2Count];
         for (var i = 0; i < class2Records.Length; i++)
-            class2Records[i] = new Class2Record(reader, valueFormat1, valueFormat2);
+            class2Records[i] = new Class2Record(reader, valueFormat1, valueFormat2, parentOffset);
 
         return new Class1Record(class2Records);
     }

@@ -27,6 +27,28 @@ public sealed class FontCollection : IFontCollection, IFontMetricsCollection
         : this(Array.Empty<string>()) { }
 
     /// <summary>
+    ///     Gets a value indicating whether fonts added to this collection lay out EMPTY glyphs (the space and other
+    ///     glyphs without an outline) the way earlier versions of this library did - this reproduces the layout of
+    ///     earlier versions, for consumers that compare against output pinned with them. Default false.
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         By default every empty glyph has no ink: a zero box at its origin, with its advance and side bearing
+    ///         from the font's horizontal metrics. Earlier versions gave the first empty glyph a TrueType font resolved
+    ///         the box of glyph 0 (.notdef) and every later one the font's whole bounding box, which raised the line
+    ///         (through a negative top side bearing) and widened ink bounds, so the layout of a text depended on which
+    ///         glyphs had been requested from the font before. Setting this property brings that behaviour back,
+    ///         including its order dependence, for the fonts this collection loads.
+    ///     </para>
+    ///     <para>
+    ///         It can only be set when the collection is created, and applies to every font the collection loads
+    ///         (Add, AddCollection, AddSystemFonts). CFF fonts are unaffected (they never had the quirk), and variation
+    ///         instances always use the default rule.
+    ///     </para>
+    /// </remarks>
+    public bool UseLegacyEmptyGlyphLayout { get; init; }
+
+    /// <summary>
     ///     Initializes a new instance of the <see cref="FontCollection" /> class.
     /// </summary>
     /// <param name="searchDirectories">The collection of directories used to search for font families.</param>
@@ -238,7 +260,7 @@ public sealed class FontCollection : IFontCollection, IFontMetricsCollection
 
     private FontFamily AddImpl(string path, CultureInfo culture, out FontDescription description)
     {
-        var instance = new FileFontMetrics(path);
+        var instance = new FileFontMetrics(FontDescription.LoadDescription(path), path, 0, UseLegacyEmptyGlyphLayout);
         description = instance.Description;
         return ((IFontMetricsCollection)this).AddMetrics(instance, culture);
     }
@@ -246,6 +268,7 @@ public sealed class FontCollection : IFontCollection, IFontMetricsCollection
     private FontFamily AddImpl(Stream stream, CultureInfo culture, out FontDescription description)
     {
         var metrics = StreamFontMetrics.LoadFont(stream);
+        if (UseLegacyEmptyGlyphLayout) metrics.EnableLegacyEmptyGlyphLayout();
         description = metrics.Description;
 
         return ((IFontMetricsCollection)this).AddMetrics(metrics, culture);
@@ -256,7 +279,7 @@ public sealed class FontCollection : IFontCollection, IFontMetricsCollection
         CultureInfo culture,
         out IEnumerable<FontDescription> descriptions)
     {
-        var fonts = FileFontMetrics.LoadFontCollection(path);
+        var fonts = FileFontMetrics.LoadFontCollection(path, UseLegacyEmptyGlyphLayout);
 
         var description = new FontDescription[fonts.Length];
         var families = new HashSet<FontFamily>();
@@ -285,6 +308,7 @@ public sealed class FontCollection : IFontCollection, IFontMetricsCollection
         {
             stream.Position = startPos + ttcHeader.OffsetTable[i];
             var instance = StreamFontMetrics.LoadFont(stream);
+            if (UseLegacyEmptyGlyphLayout) instance.EnableLegacyEmptyGlyphLayout();
             installedFamilies.Add(((IFontMetricsCollection)this).AddMetrics(instance, culture));
             var fontDescription = instance.Description;
             result.Add(fontDescription);

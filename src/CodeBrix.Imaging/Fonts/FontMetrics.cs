@@ -171,6 +171,62 @@ public abstract class FontMetrics
     public abstract ColorFontFormat ColorFontFormat { get; }
 
     /// <summary>
+    ///     Gets the x-height (the height of a lowercase 'x') in font units, from the OS/2 table; zero when the font
+    ///     does not record it. For a variation instance it includes the font's MVAR delta.
+    /// </summary>
+    public abstract short XHeight { get; }
+
+    /// <summary>
+    ///     Gets the cap height (the height of a flat capital letter) in font units, from the OS/2 table; zero when the
+    ///     font does not record it. For a variation instance it includes the font's MVAR delta.
+    /// </summary>
+    public abstract short CapHeight { get; }
+
+    /// <summary>
+    ///     Gets the variation axes of a variable font, in the order of its <c>fvar</c> table; empty for a font
+    ///     that is not variable.
+    /// </summary>
+    /// <exception cref="InvalidFontFileException">The font's <c>fvar</c> table cannot be read.</exception>
+    public abstract IReadOnlyList<FontVariationAxis> VariationAxes { get; }
+
+    /// <summary>
+    ///     Gets the named instances of a variable font (for example "Bold"); empty for a font that is not variable
+    ///     or names none.
+    /// </summary>
+    /// <exception cref="InvalidFontFileException">The font's <c>fvar</c> table cannot be read.</exception>
+    public abstract IReadOnlyList<FontNamedInstance> NamedInstances { get; }
+
+    /// <summary>
+    ///     Gets the axis values these metrics were instanced at (clamped to the axis ranges; one per requested
+    ///     axis the font has); empty for a font at its default instance.
+    /// </summary>
+    public abstract IReadOnlyList<FontVariation> Variations { get; }
+
+    /// <summary>
+    ///     Returns the metrics of a variation instance of this font, or this instance when the font is not
+    ///     variable or the values land on its default instance.
+    /// </summary>
+    /// <param name="variations">The requested axis values.</param>
+    /// <returns>The instance metrics.</returns>
+    internal abstract FontMetrics CreateVariationInstance(IEnumerable<FontVariation> variations);
+
+    /// <summary>
+    ///     Gets the interpolated delta of a GDEF ItemVariationStore index (from a GPOS VariationIndex table) for
+    ///     this instance; zero for a font at its default instance.
+    /// </summary>
+    /// <param name="variationIndex">The packed (outer &lt;&lt; 16 | inner) index.</param>
+    /// <returns>The delta in font units.</returns>
+    internal abstract float GetVariationDelta(uint variationIndex);
+
+    /// <summary>
+    ///     Creates the metrics of one glyph by id, without a source character and without touching the glyph cache.
+    /// </summary>
+    /// <param name="glyphId">The glyph id.</param>
+    /// <param name="metrics">The glyph metrics, when the id is in range.</param>
+    /// <returns>True when the font has a glyph with that id.</returns>
+    internal abstract bool TryCreateGlyphMetrics(ushort glyphId, [NotNullWhen(true)] out GlyphMetrics metrics);
+
+    /// <summary>
     ///     Gets the specified glyph id matching the codepoint.
     /// </summary>
     /// <param name="codePoint">The codepoint.</param>

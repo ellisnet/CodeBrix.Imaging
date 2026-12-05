@@ -18,6 +18,12 @@ internal class EmptyGlyphLoader : GlyphLoader
 
     public override GlyphVector CreateGlyph(GlyphTable table)
     {
+        // CodeBrix: an empty glyph has no ink, so it gets a zero box - the same for every empty glyph, whatever was
+        // requested before. The upstream logic below (kept for GlyphTable.LegacyEmptyGlyphs, which reproduces the
+        // layout of earlier versions) handed the FIRST empty glyph a font resolved the outline of glyph 0 and every
+        // later one the font's head box, so line layout depended on the order glyphs were first requested.
+        if (!table.LegacyEmptyGlyphs) return GlyphVector.EmptyWithoutInk();
+
         if (loop)
         {
             if (glyph is null) glyph = GlyphVector.Empty(fallbackEmptyBounds);

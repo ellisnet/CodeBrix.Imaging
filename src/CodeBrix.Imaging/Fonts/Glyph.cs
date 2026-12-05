@@ -26,6 +26,11 @@ public readonly struct Glyph
     public GlyphMetrics GlyphMetrics { get; }
 
     /// <summary>
+    ///     Gets the point size the glyph is laid out at.
+    /// </summary>
+    internal float PointSize => pointSize;
+
+    /// <summary>
     ///     Calculates the bounding box.
     /// </summary>
     /// <param name="location">The location to calculate from.</param>

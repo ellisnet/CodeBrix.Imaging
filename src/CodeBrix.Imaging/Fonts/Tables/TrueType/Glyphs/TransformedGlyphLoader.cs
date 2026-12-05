@@ -18,4 +18,7 @@ internal sealed class TransformedGlyphLoader : GlyphLoader
     {
         return glyphVector;
     }
+
+    // CodeBrix: read-only access for applying 'gvar' deltas to a variation instance.
+    internal GlyphVector GlyphVector => glyphVector;
 }

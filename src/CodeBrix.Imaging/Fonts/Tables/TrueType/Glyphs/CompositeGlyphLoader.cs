@@ -36,6 +36,11 @@ internal sealed class CompositeGlyphLoader : GlyphLoader
         return glyph;
     }
 
+    // CodeBrix: read-only access to the component records for applying 'gvar' deltas to a variation instance.
+    internal Composite[] Components => result;
+
+    internal Bounds Bounds => bounds;
+
     public static CompositeGlyphLoader LoadCompositeGlyph(BigEndianBinaryReader reader, in Bounds bounds)
     {
         var result = new List<Composite>();
@@ -54,7 +59,9 @@ internal sealed class CompositeGlyphLoader : GlyphLoader
             {
                 var scale = reader.ReadF2dot14(); // Format 2.14
                 transform.M11 = scale;
-                transform.M21 = scale;
+
+                // CodeBrix: upstream set M21 (a shear) instead of M22 (the y scale).
+                transform.M22 = scale;
             }
             else if ((flags & CompositeGlyphFlags.WeHaveXAndYScale) != 0)
             {
@@ -69,7 +76,7 @@ internal sealed class CompositeGlyphLoader : GlyphLoader
                 transform.M22 = reader.ReadF2dot14();
             }
 
-            result.Add(new Composite(glyphIndex, transform));
+            result.Add(new Composite(glyphIndex, transform, flags));
         } while ((flags & CompositeGlyphFlags.MoreComponents) != 0);
 
         if ((flags & CompositeGlyphFlags.WeHaveInstructions) != 0)
@@ -125,13 +132,21 @@ internal sealed class CompositeGlyphLoader : GlyphLoader
     public readonly struct Composite
     {
         public Composite(ushort glyphIndex, Matrix3x2 transformation)
+            : this(glyphIndex, transformation, CompositeGlyphFlags.ArgsAreXYValues)
+        {
+        }
+
+        public Composite(ushort glyphIndex, Matrix3x2 transformation, CompositeGlyphFlags flags)
         {
             GlyphIndex = glyphIndex;
             Transformation = transformation;
+            Flags = flags;
         }
 
         public ushort GlyphIndex { get; }
 
         public Matrix3x2 Transformation { get; }
+
+        public CompositeGlyphFlags Flags { get; }
     }
 }

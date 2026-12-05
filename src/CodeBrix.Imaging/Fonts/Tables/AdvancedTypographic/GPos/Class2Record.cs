@@ -22,9 +22,15 @@ internal readonly struct Class2Record
     /// <param name="valueFormat1">The value format for value record 1.</param>
     /// <param name="valueFormat2">The value format for value record 2.</param>
     public Class2Record(BigEndianBinaryReader reader, ValueFormat valueFormat1, ValueFormat valueFormat2)
+        : this(reader, valueFormat1, valueFormat2, -1)
     {
-        ValueRecord1 = new ValueRecord(reader, valueFormat1);
-        ValueRecord2 = new ValueRecord(reader, valueFormat2);
+    }
+
+    public Class2Record(BigEndianBinaryReader reader, ValueFormat valueFormat1, ValueFormat valueFormat2,
+        long parentOffset)
+    {
+        ValueRecord1 = new ValueRecord(reader, valueFormat1, parentOffset);
+        ValueRecord2 = new ValueRecord(reader, valueFormat2, parentOffset);
     }
 
     /// <summary>

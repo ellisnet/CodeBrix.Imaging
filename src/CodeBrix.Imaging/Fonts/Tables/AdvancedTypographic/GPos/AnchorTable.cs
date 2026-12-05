@@ -51,7 +51,7 @@ internal abstract class AnchorTable
         {
             1 => AnchorFormat1.Load(reader),
             2 => AnchorFormat2.Load(reader),
-            3 => AnchorFormat3.Load(reader),
+            3 => AnchorFormat3.LoadWithDevices(reader, offset),
             _ => throw new InvalidFontFileException(
                 $"anchorFormat identifier {anchorFormat} is invalid. Should be '1', '2' or '3'.")
         };
@@ -118,8 +118,10 @@ internal abstract class AnchorTable
             GlyphPositioningCollection collection)
         {
             if (collection.TextOptions.HintingMode != HintingMode.None)
-                foreach (var metric in fontMetrics.GetGlyphMetrics(data.CodePoint,
-                             collection.TextOptions.ColorFontSupport))
+                // CodeBrix: the anchor point belongs to the positioned glyph, so look it up by glyph id (upstream
+                // used the code point, which names a different glyph after any substitution).
+                foreach (var metric in fontMetrics.GetGlyphMetrics(data.CodePoint, data.GlyphId,
+                             ColorFontSupport.None))
                 {
                     // TODO: What does HarfBuzz do here?
                     if (metric is not TrueTypeGlyphMetrics ttmetric) break;
@@ -138,20 +140,18 @@ internal abstract class AnchorTable
 
     internal sealed class AnchorFormat3 : AnchorTable
     {
-        // TODO: actually use the xDeviceOffset.
-        private readonly ushort xDeviceOffset;
+        // CodeBrix: the device offsets are resolved to VariationIndex values (hinting Device tables are not used).
+        private readonly uint xVariationIndex;
+        private readonly uint yVariationIndex;
 
-        // TODO: actually use the yDeviceOffset.
-        private readonly ushort yDeviceOffset;
-
-        public AnchorFormat3(short xCoordinate, short yCoordinate, ushort xDeviceOffset, ushort yDeviceOffset)
+        public AnchorFormat3(short xCoordinate, short yCoordinate, uint xVariationIndex, uint yVariationIndex)
             : base(xCoordinate, yCoordinate)
         {
-            this.xDeviceOffset = xDeviceOffset;
-            this.yDeviceOffset = yDeviceOffset;
+            this.xVariationIndex = xVariationIndex;
+            this.yVariationIndex = yVariationIndex;
         }
 
-        public static AnchorFormat3 Load(BigEndianBinaryReader reader)
+        public static AnchorFormat3 LoadWithDevices(BigEndianBinaryReader reader, long offset)
         {
             // +--------------+------------------------+-----------------------------------------------------------+
             // | Type         | Name                   | Description                                               |
@@ -176,13 +176,23 @@ internal abstract class AnchorTable
             var yCoordinate = reader.ReadInt16();
             var xDeviceOffset = reader.ReadOffset16();
             var yDeviceOffset = reader.ReadOffset16();
-            return new AnchorFormat3(xCoordinate, yCoordinate, xDeviceOffset, yDeviceOffset);
+            return new AnchorFormat3(
+                xCoordinate,
+                yCoordinate,
+                DeviceTable.ReadVariationIndex(reader, offset, xDeviceOffset),
+                DeviceTable.ReadVariationIndex(reader, offset, yDeviceOffset));
         }
 
         public override AnchorXY GetAnchor(FontMetrics fontMetrics, GlyphShapingData data,
             GlyphPositioningCollection collection)
         {
-            return new AnchorXY(XCoordinate, YCoordinate);
+            if (xVariationIndex == DeviceTable.NoVariationIndex && yVariationIndex == DeviceTable.NoVariationIndex)
+                return new AnchorXY(XCoordinate, YCoordinate);
+
+            // CodeBrix: VariationIndex deltas (zero unless the font is a variation instance).
+            return new AnchorXY(
+                (short)(XCoordinate + AdvancedTypographicUtils.VariationDelta(fontMetrics, xVariationIndex)),
+                (short)(YCoordinate + AdvancedTypographicUtils.VariationDelta(fontMetrics, yVariationIndex)));
         }
     }
 }

@@ -403,7 +403,9 @@ internal static class Woff2Utils
             {
                 var scale = reader.ReadF2dot14();
                 transform.M11 = scale;
-                transform.M21 = scale;
+
+                // CodeBrix: upstream set M21 (a shear) instead of M22 (the y scale).
+                transform.M22 = scale;
             }
             else if ((flags & CompositeGlyphFlags.WeHaveXAndYScale) != 0)
             {

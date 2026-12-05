@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using CodeBrix.Imaging.Fonts.Tables.Variations;
 
 namespace CodeBrix.Imaging.Fonts.Tables.Cff;
 
@@ -39,12 +40,32 @@ internal ref struct CffEvaluationEngine
     private readonly Dictionary<int, float> trans;
     private bool isDisposed;
 
+    // CFF2 only (null/0 for CFF1, where operators 15 and 16 stay reserved and are skipped as before).
+    private readonly ItemVariationStore variationStore;
+    private readonly float[][] blendScalars;
+    private int vsIndex;
+
     public CffEvaluationEngine(
         ReadOnlySpan<byte> charStrings,
         ReadOnlySpan<byte[]> globalSubrBuffers,
         ReadOnlySpan<byte[]> localSubrBuffers,
         int nominalWidthX)
+        : this(charStrings, globalSubrBuffers, localSubrBuffers, nominalWidthX, null, 0, null)
     {
+    }
+
+    public CffEvaluationEngine(
+        ReadOnlySpan<byte> charStrings,
+        ReadOnlySpan<byte[]> globalSubrBuffers,
+        ReadOnlySpan<byte[]> localSubrBuffers,
+        int nominalWidthX,
+        ItemVariationStore variationStore,
+        int defaultVsIndex,
+        float[][] blendScalars)
+    {
+        this.variationStore = variationStore;
+        this.blendScalars = blendScalars;
+        vsIndex = defaultVsIndex;
         transforming = default;
         this.charStrings = charStrings;
         this.globalSubrBuffers = globalSubrBuffers;
@@ -195,11 +216,19 @@ internal ref struct CffEvaluationEngine
 
                     case Type2Operator1.Reserved15_:
 
-                        // TODO: CFF2
+                        // CFF2 vsindex: selects the ItemVariationData subtable later blends use.
+                        if (variationStore is not null)
+                        {
+                            vsIndex = (int)stack.Pop();
+                            stack.Clear();
+                        }
+
                         break;
                     case Type2Operator1.Reserved16_:
 
-                        // TODO: CFF2
+                        // CFF2 blend.
+                        if (variationStore is not null) Blend();
+
                         break;
                     case Type2Operator1.Hintmask:
                     case Type2Operator1.Cntrmask:
@@ -671,6 +700,41 @@ internal ref struct CffEvaluationEngine
 
         nStems += stack.Length >> 1;
         stack.Clear();
+    }
+
+    /// <summary>
+    /// The CFF2 blend operator: n default values followed by n*k deltas and the count n are replaced by the n
+    /// blended values, value[i] = default[i] + sum(delta[i][j] * scalar[j]) over the k regions of the current
+    /// vsindex. At the default instance (no scalars) the defaults are kept unchanged.
+    /// </summary>
+    private void Blend()
+    {
+        var n = (int)stack.Pop();
+        var k = variationStore.GetRegionIndexCount(vsIndex);
+        var total = n * (k + 1);
+        var first = stack.Length - total;
+        if (n < 0 || first < 0) throw new InvalidFontFileException("Invalid CFF2 blend operand count.");
+
+        var scalars = blendScalars is not null && (uint)vsIndex < (uint)blendScalars.Length
+            ? blendScalars[vsIndex]
+            : null;
+        if (scalars is not null)
+        {
+            for (var i = 0; i < n; i++)
+            {
+                var value = stack[first + i];
+                var deltas = first + n + i * k;
+                for (var j = 0; j < k && j < scalars.Length; j++)
+                {
+                    var scalar = scalars[j];
+                    if (scalar != 0) value += stack[deltas + j] * scalar;
+                }
+
+                stack[first + i] = value;
+            }
+        }
+
+        for (var i = 0; i < total - n; i++) stack.Pop();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -1,7 +1,7 @@
 // Copyright (c) Six Labors.
 // Licensed under the Apache License, Version 2.0.
 
-using System;
+using CodeBrix.Imaging.Fonts.Tables.Variations;
 
 namespace CodeBrix.Imaging.Fonts.Tables.Cff;
 
@@ -13,12 +13,17 @@ internal sealed class Cff2Table : Table, ICffTable
 
     private readonly CffGlyphData[] glyphs;
 
-    public Cff2Table(CffFont cff1Font)
+    // CodeBrix: CFF2 support (the upstream class threw NotSupportedException); see Cff2Parser.
+    public Cff2Table(CffGlyphData[] glyphs, ItemVariationStore variationStore)
     {
-        glyphs = cff1Font.Glyphs;
+        this.glyphs = glyphs;
+        VariationStore = variationStore;
     }
 
     public int GlyphCount => glyphs.Length;
+
+    /// <summary>Gets the variation store the charstrings' blend operators refer to (null when the font has none).</summary>
+    public ItemVariationStore VariationStore { get; }
 
     public CffGlyphData GetGlyph(int index)
     {
@@ -27,16 +32,16 @@ internal sealed class Cff2Table : Table, ICffTable
 
     public static Cff2Table Load(FontReader fontReader)
     {
-        if (!fontReader.TryGetReaderAtTablePosition(TableName, out var binaryReader)) return null;
+        if (!fontReader.TryGetReaderAtTablePosition(TableName, out var binaryReader, out var header)) return null;
 
         using (binaryReader)
         {
-            return Load(binaryReader);
+            return Cff2Parser.Parse(binaryReader.ReadBytes((int)header.Length));
         }
     }
 
-    public static Cff2Table Load(BigEndianBinaryReader reader)
+    public static Cff2Table Load(BigEndianBinaryReader reader, int length)
     {
-        throw new NotSupportedException("CFF2 Fonts are not currently supported.");
+        return Cff2Parser.Parse(reader.ReadBytes(length));
     }
 }

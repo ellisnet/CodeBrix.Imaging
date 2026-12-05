@@ -11,6 +11,7 @@ using CodeBrix.Imaging.Fonts.Tables.Cff;
 using CodeBrix.Imaging.Fonts.Tables.General;
 using CodeBrix.Imaging.Fonts.Tables.General.Colr;
 using CodeBrix.Imaging.Fonts.Tables.TrueType;
+using CodeBrix.Imaging.Fonts.Tables.Variations;
 using CodeBrix.Imaging.Fonts.Unicode;
 
 #pragma warning disable CS8632
@@ -63,7 +64,18 @@ internal partial class StreamFontMetrics : FontMetrics
     /// </summary>
     /// <param name="tables">The True Type font tables.</param>
     internal StreamFontMetrics(TrueTypeFontTables tables)
+        : this(tables, null)
     {
+    }
+
+    /// <summary>
+    ///     Initializes a new instance of the <see cref="StreamFontMetrics" /> class.
+    /// </summary>
+    /// <param name="tables">The True Type font tables.</param>
+    /// <param name="variations">The variation tables of a variable font, or null.</param>
+    internal StreamFontMetrics(TrueTypeFontTables tables, FontVariationTables variations)
+    {
+        variationTables = variations;
         trueTypeFontTables = tables;
         outlineType = OutlineType.TrueType;
         description = new FontDescription(tables.Name, tables.Os2, tables.Head);
@@ -78,7 +90,18 @@ internal partial class StreamFontMetrics : FontMetrics
     /// </summary>
     /// <param name="tables">The Compact Font tables.</param>
     internal StreamFontMetrics(CompactFontTables tables)
+        : this(tables, null)
     {
+    }
+
+    /// <summary>
+    ///     Initializes a new instance of the <see cref="StreamFontMetrics" /> class.
+    /// </summary>
+    /// <param name="tables">The Compact Font tables.</param>
+    /// <param name="variations">The variation tables of a variable font, or null.</param>
+    internal StreamFontMetrics(CompactFontTables tables, FontVariationTables variations)
+    {
+        variationTables = variations;
         compactFontTables = tables;
         outlineType = OutlineType.CFF;
         description = new FontDescription(tables.Name, tables.Os2, tables.Head);
@@ -365,6 +388,7 @@ internal partial class StreamFontMetrics : FontMetrics
         //    - Use the OS/ 2 table's sTypo* metrics if they are non-zero.
         //    - Otherwise, use the OS / 2 table's usWin* metrics.
         var useTypoMetrics = os2.FontStyle.HasFlag(OS2Table.FontStyleSelection.USE_TYPO_METRICS);
+        ascenderSource = useTypoMetrics ? 0 : 1;
         if (useTypoMetrics)
         {
             ascender = os2.TypoAscender;
@@ -384,6 +408,7 @@ internal partial class StreamFontMetrics : FontMetrics
         {
             if (os2.TypoAscender != 0 || os2.TypoDescender != 0)
             {
+                ascenderSource = 0;
                 ascender = os2.TypoAscender;
                 descender = os2.TypoDescender;
                 lineGap = os2.TypoLineGap;
@@ -391,6 +416,7 @@ internal partial class StreamFontMetrics : FontMetrics
             }
             else
             {
+                ascenderSource = 2;
                 ascender = (short)os2.WinAscent;
                 descender = (short)-os2.WinDescent;
                 lineHeight = (short)(ascender - descender);
@@ -414,6 +440,9 @@ internal partial class StreamFontMetrics : FontMetrics
         superscriptYOffset = os2.SuperscriptYOffset;
         strikeoutSize = os2.StrikeoutSize;
         strikeoutPosition = os2.StrikeoutPosition;
+
+        xHeight = os2.XHeight;
+        capHeight = os2.CapHeight;
 
         underlinePosition = post.UnderlinePosition;
         underlineThickness = post.UnderlineThickness;

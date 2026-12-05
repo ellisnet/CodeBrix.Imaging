@@ -12,8 +12,8 @@ internal sealed class OS2Table : Table
     private readonly short averageCharWidth;
     private readonly ushort breakChar;
     private readonly short capHeight;
-    private readonly ushort codePageRange1;
-    private readonly ushort codePageRange2;
+    private readonly uint codePageRange1;
+    private readonly uint codePageRange2;
     private readonly ushort defaultChar;
     private readonly short familyClass;
     private readonly ushort firstCharIndex;
@@ -97,8 +97,8 @@ internal sealed class OS2Table : Table
 
     public OS2Table(
         OS2Table version0Table,
-        ushort codePageRange1,
-        ushort codePageRange2,
+        uint codePageRange1,
+        uint codePageRange2,
         short heightX,
         short capHeight,
         ushort defaultChar,
@@ -160,6 +160,11 @@ internal sealed class OS2Table : Table
     }
 
     public FontStyleSelection FontStyle { get; }
+
+    // CodeBrix: x-height and cap height (OS/2 version 2 and later; zero in earlier versions).
+    public short XHeight => heightX;
+
+    public short CapHeight => capHeight;
 
     public short TypoAscender { get; }
 
@@ -318,8 +323,10 @@ internal sealed class OS2Table : Table
         ushort breakChar = 0;
         ushort maxContext = 0;
 
-        var codePageRange1 = reader.ReadUInt16(); // Bits 0–31
-        var codePageRange2 = reader.ReadUInt16(); // Bits 32–63
+        // CodeBrix: ulCodePageRange1/2 are uint32 each; reading them as uint16 (as upstream did) shifted every later
+        // field - sxHeight, sCapHeight and the rest - by four bytes.
+        var codePageRange1 = reader.ReadUInt32(); // Bits 0–31
+        var codePageRange2 = reader.ReadUInt32(); // Bits 32–63
 
         // fields exist only in > v1 https://docs.microsoft.com/en-us/typography/opentype/spec/os2
         if (version > 1)

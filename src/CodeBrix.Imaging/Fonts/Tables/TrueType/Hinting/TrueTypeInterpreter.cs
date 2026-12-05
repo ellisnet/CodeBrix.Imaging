@@ -44,7 +44,9 @@ internal class TrueTypeInterpreter
     public TrueTypeInterpreter(int maxStack, int maxStorage, int maxFunctions, int maxInstructionDefs,
         int maxTwilightPoints)
     {
-        stack = new ExecutionStack(maxStack);
+        // CodeBrix: like FreeType, allow 32 elements beyond maxp.maxStackElements. Unhinted fonts declare 0 yet
+        // their 'prep' still pushes values, which made every HintingMode other than None throw "stack overflow".
+        stack = new ExecutionStack(maxStack + 32);
         storage = new int[maxStorage];
         functions = new InstructionStream[maxFunctions];
         instructionDefs = new InstructionStream[maxInstructionDefs > 0 ? 256 : 0];

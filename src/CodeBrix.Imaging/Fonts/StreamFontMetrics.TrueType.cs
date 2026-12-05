@@ -12,6 +12,7 @@ using CodeBrix.Imaging.Fonts.Tables.General.Post;
 using CodeBrix.Imaging.Fonts.Tables.TrueType;
 using CodeBrix.Imaging.Fonts.Tables.TrueType.Glyphs;
 using CodeBrix.Imaging.Fonts.Tables.TrueType.Hinting;
+using CodeBrix.Imaging.Fonts.Tables.Variations;
 using CodeBrix.Imaging.Fonts.Unicode;
 
 namespace CodeBrix.Imaging.Fonts;
@@ -30,6 +31,10 @@ internal partial class StreamFontMetrics
         Vector2 scaleXY, float scaledPPEM)
     {
         if (hintingMode == HintingMode.None || outlineType != OutlineType.TrueType) return;
+
+        // A variation instance is drawn unhinted: the hinting programs are written for the default outlines and
+        // this interpreter does not apply 'cvar' (varied control values).
+        if (variationInstance is not null) return;
 
         var tables = trueTypeFontTables!;
         if (interpreter == null)
@@ -107,7 +112,7 @@ internal partial class StreamFontMetrics
             Cpal = cpal
         };
 
-        return new StreamFontMetrics(tables);
+        return new StreamFontMetrics(tables, FontVariationTables.TryCreate(reader, name));
     }
 
     //Was previously:
@@ -128,18 +133,30 @@ internal partial class StreamFontMetrics
         var htmx = tables.Htmx;
         var vtmx = tables.Vmtx;
 
-        var vector = glyf.GetGlyph(glyphId);
-        var bounds = vector.GetBounds();
-        var advanceWidth = htmx.GetAdvancedWidth(glyphId);
-        var lsb = htmx.GetLeftSideBearing(glyphId);
-
-        // Provide a default for the advance height. This is overwritten for vertical fonts.
-        var advancedHeight = (ushort)(Ascender - Descender);
-        var tsb = (short)(Ascender - bounds.Max.Y);
-        if (vtmx != null)
+        GlyphVector vector;
+        ushort advanceWidth;
+        short lsb;
+        ushort advancedHeight;
+        short tsb;
+        if (variationInstance is not null)
         {
-            advancedHeight = vtmx.GetAdvancedHeight(glyphId);
-            tsb = vtmx.GetTopSideBearing(glyphId);
+            GetVariedTrueTypeGlyph(glyphId, out vector, out advanceWidth, out lsb, out advancedHeight, out tsb);
+        }
+        else
+        {
+            vector = glyf.GetGlyph(glyphId);
+            var bounds = vector.GetBounds();
+            advanceWidth = htmx.GetAdvancedWidth(glyphId);
+            lsb = htmx.GetLeftSideBearing(glyphId);
+
+            // Provide a default for the advance height. This is overwritten for vertical fonts.
+            advancedHeight = (ushort)(Ascender - Descender);
+            tsb = (short)(Ascender - bounds.Max.Y);
+            if (vtmx != null)
+            {
+                advancedHeight = vtmx.GetAdvancedHeight(glyphId);
+                tsb = vtmx.GetTopSideBearing(glyphId);
+            }
         }
 
         GlyphColor? color = null;
@@ -179,18 +196,30 @@ internal partial class StreamFontMetrics
         var htmx = tables.Htmx;
         var vtmx = tables.Vmtx;
 
-        var vector = glyf.GetGlyph(glyphId);
-        var bounds = vector.GetBounds();
-        var advanceWidth = htmx.GetAdvancedWidth(glyphId);
-        var lsb = htmx.GetLeftSideBearing(glyphId);
-
-        // Provide a default for the advance height. This is overwritten for vertical fonts.
-        var advancedHeight = (ushort)(Ascender - Descender);
-        var tsb = (short)(Ascender - bounds.Max.Y);
-        if (vtmx != null)
+        GlyphVector vector;
+        ushort advanceWidth;
+        short lsb;
+        ushort advancedHeight;
+        short tsb;
+        if (variationInstance is not null)
         {
-            advancedHeight = vtmx.GetAdvancedHeight(glyphId);
-            tsb = vtmx.GetTopSideBearing(glyphId);
+            GetVariedTrueTypeGlyph(glyphId, out vector, out advanceWidth, out lsb, out advancedHeight, out tsb);
+        }
+        else
+        {
+            vector = glyf.GetGlyph(glyphId);
+            var bounds = vector.GetBounds();
+            advanceWidth = htmx.GetAdvancedWidth(glyphId);
+            lsb = htmx.GetLeftSideBearing(glyphId);
+
+            // Provide a default for the advance height. This is overwritten for vertical fonts.
+            advancedHeight = (ushort)(Ascender - Descender);
+            tsb = (short)(Ascender - bounds.Max.Y);
+            if (vtmx != null)
+            {
+                advancedHeight = vtmx.GetAdvancedHeight(glyphId);
+                tsb = vtmx.GetTopSideBearing(glyphId);
+            }
         }
 
         return new TrueTypeGlyphMetrics(

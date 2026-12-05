@@ -182,6 +182,7 @@ internal sealed class GlyphPositioningCollection : IGlyphShapingCollection
                         // If the glyph is the result of a decomposition substitution we need to offset it.
                         // We slip the text run in here while we clone so we have it available to the renderer.
                         var clone = gm.CloneForRendering(shape.TextRun, codePoint);
+                        clone.SourceFont = font;
                         if (isDecomposed)
                         {
                             if (!IsVerticalLayoutMode)
@@ -267,6 +268,7 @@ internal sealed class GlyphPositioningCollection : IGlyphShapingCollection
                 // If the glyph is the result of a decomposition substitution we need to offset it.
                 // We slip the text run in here while we clone so we have it available to the renderer.
                 var clone = gm.CloneForRendering(data.TextRun, codePoint);
+                clone.SourceFont = font;
                 if (isDecomposed)
                 {
                     if (!IsVerticalLayoutMode)
@@ -317,7 +319,10 @@ internal sealed class GlyphPositioningCollection : IGlyphShapingCollection
         foreach (var m in glyphs[index].Metrics)
             if (m.GlyphId == glyphId && fontMetrics == m.FontMetrics)
             {
-                if (isDirtyXY) m.ApplyOffset((short)data.Bounds.X, (short)data.Bounds.Y);
+                // CodeBrix: GPOS placements are y-up font units, GlyphMetrics.Offset is y-down (how the renderers,
+                // decorations, sub/superscript and vertical decomposition use it), so the y is negated here.
+                // Upstream stored it unchanged, which drew vertical placements (marks) on the wrong side.
+                if (isDirtyXY) m.ApplyOffset((short)data.Bounds.X, (short)-data.Bounds.Y);
 
                 if (isDirtyWH)
                 {

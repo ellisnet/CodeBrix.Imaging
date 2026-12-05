@@ -22,7 +22,9 @@ internal readonly struct GlyphLayout
         float lineHeight,
         float width,
         float height,
-        bool isStartOfLine)
+        bool isStartOfLine,
+        int codePointOffset = -1,
+        int lineIndex = 0)
     {
         Glyph = glyph;
         CodePoint = glyph.GlyphMetrics.CodePoint;
@@ -34,7 +36,19 @@ internal readonly struct GlyphLayout
         Width = width;
         Height = height;
         IsStartOfLine = isStartOfLine;
+        CodePointOffset = codePointOffset;
+        LineIndex = lineIndex;
     }
+
+    /// <summary>
+    ///     Gets the index of the source code point among all code points of the text (-1 when unknown).
+    /// </summary>
+    internal int CodePointOffset { get; }
+
+    /// <summary>
+    ///     Gets the number of the line the glyph is on, in layout order.
+    /// </summary>
+    internal int LineIndex { get; }
 
     /// <summary>
     ///     Gets the glyph.

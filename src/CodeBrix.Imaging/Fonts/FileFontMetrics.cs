@@ -31,11 +31,29 @@ internal sealed class FileFontMetrics : FontMetrics
         : this(FontDescription.LoadDescription(path), path, offset) { }
 
     internal FileFontMetrics(FontDescription description, string path, long offset)
+        : this(description, path, offset, false)
+    {
+    }
+
+    internal FileFontMetrics(FontDescription description, string path, long offset, bool legacyEmptyGlyphLayout)
     {
         Description = description;
         Path = path;
-        metrics = new Lazy<StreamFontMetrics>(() => StreamFontMetrics.LoadFont(path, offset));
+        Offset = offset;
+        LegacyEmptyGlyphLayout = legacyEmptyGlyphLayout;
+        metrics = new Lazy<StreamFontMetrics>(() =>
+        {
+            var loaded = StreamFontMetrics.LoadFont(path, offset);
+            if (legacyEmptyGlyphLayout) loaded.EnableLegacyEmptyGlyphLayout();
+            return loaded;
+        });
     }
+
+    /// <summary>Gets the position of the font in its file (non-zero inside a font collection file).</summary>
+    internal long Offset { get; }
+
+    /// <summary>Gets a value indicating whether the font uses the empty-glyph layout of earlier versions.</summary>
+    internal bool LegacyEmptyGlyphLayout { get; }
 
     /// <inheritdoc cref="FontMetrics.Description" />
     public override FontDescription Description { get; }
@@ -115,6 +133,36 @@ internal sealed class FileFontMetrics : FontMetrics
     public override ColorFontFormat ColorFontFormat => metrics.Value.ColorFontFormat;
 
     /// <inheritdoc />
+    public override short XHeight => metrics.Value.XHeight;
+
+    /// <inheritdoc />
+    public override short CapHeight => metrics.Value.CapHeight;
+
+    /// <inheritdoc />
+    public override IReadOnlyList<FontVariationAxis> VariationAxes => metrics.Value.VariationAxes;
+
+    /// <inheritdoc />
+    public override IReadOnlyList<FontNamedInstance> NamedInstances => metrics.Value.NamedInstances;
+
+    /// <inheritdoc />
+    public override IReadOnlyList<FontVariation> Variations => metrics.Value.Variations;
+
+    /// <inheritdoc />
+    internal override FontMetrics CreateVariationInstance(IEnumerable<FontVariation> variations)
+    {
+        // The default instance stays this file-backed object; an instance is the underlying stream metrics.
+        var instance = metrics.Value.CreateVariationInstance(variations);
+        return ReferenceEquals(instance, metrics.Value) ? this : instance;
+    }
+
+    /// <inheritdoc />
+    internal override float GetVariationDelta(uint variationIndex) => metrics.Value.GetVariationDelta(variationIndex);
+
+    /// <inheritdoc />
+    internal override bool TryCreateGlyphMetrics(ushort glyphId, [NotNullWhen(true)] out GlyphMetrics glyphMetrics)
+        => metrics.Value.TryCreateGlyphMetrics(glyphId, out glyphMetrics);
+
+    /// <inheritdoc />
     internal override bool TryGetGlyphId(CodePoint codePoint, out ushort glyphId)
     {
         return metrics.Value.TryGetGlyphId(codePoint, out glyphId);
@@ -175,6 +223,17 @@ internal sealed class FileFontMetrics : FontMetrics
     /// <returns>a <see cref="StreamFontMetrics" />.</returns>
     public static FileFontMetrics[] LoadFontCollection(string path)
     {
+        return LoadFontCollection(path, false);
+    }
+
+    /// <summary>
+    ///     Reads the fonts of a font collection file, optionally with the empty-glyph layout of earlier versions.
+    /// </summary>
+    /// <param name="path">The file path.</param>
+    /// <param name="legacyEmptyGlyphLayout">Whether the fonts use the empty-glyph layout of earlier versions.</param>
+    /// <returns>The fonts.</returns>
+    internal static FileFontMetrics[] LoadFontCollection(string path, bool legacyEmptyGlyphLayout)
+    {
         using var fs = File.OpenRead(path);
         var startPos = fs.Position;
         var reader = new BigEndianBinaryReader(fs, true);
@@ -185,7 +244,7 @@ internal sealed class FileFontMetrics : FontMetrics
         {
             fs.Position = startPos + ttcHeader.OffsetTable[i];
             var description = FontDescription.LoadDescription(fs);
-            fonts[i] = new FileFontMetrics(description, path, ttcHeader.OffsetTable[i]);
+            fonts[i] = new FileFontMetrics(description, path, ttcHeader.OffsetTable[i], legacyEmptyGlyphLayout);
         }
 
         return fonts;

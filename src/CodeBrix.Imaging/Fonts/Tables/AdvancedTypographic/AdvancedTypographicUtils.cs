@@ -240,16 +240,34 @@ internal static class AdvancedTypographicUtils
     }
 
     public static void ApplyPosition(
+        FontMetrics fontMetrics,
         GlyphPositioningCollection collection,
         int index,
         ValueRecord record)
     {
         var current = collection.GetGlyphShapingData(index);
-        current.Bounds.Width += record.XAdvance;
-        current.Bounds.Height += record.YAdvance;
-        current.Bounds.X += record.XPlacement;
-        current.Bounds.Y += record.YPlacement;
+        var variations = record.Variations;
+        if (variations is null)
+        {
+            current.Bounds.Width += record.XAdvance;
+            current.Bounds.Height += record.YAdvance;
+            current.Bounds.X += record.XPlacement;
+            current.Bounds.Y += record.YPlacement;
+            return;
+        }
+
+        // CodeBrix: VariationIndex deltas (zero unless the font is a variation instance).
+        current.Bounds.Width += record.XAdvance + VariationDelta(fontMetrics, variations.XAdvance);
+        current.Bounds.Height += record.YAdvance + VariationDelta(fontMetrics, variations.YAdvance);
+        current.Bounds.X += record.XPlacement + VariationDelta(fontMetrics, variations.XPlacement);
+        current.Bounds.Y += record.YPlacement + VariationDelta(fontMetrics, variations.YPlacement);
     }
+
+    /// <summary>The rounded delta of a VariationIndex for the font's instance (zero at the default instance).</summary>
+    public static int VariationDelta(FontMetrics fontMetrics, uint variationIndex)
+        => variationIndex == DeviceTable.NoVariationIndex
+            ? 0
+            : (int)MathF.Round(fontMetrics.GetVariationDelta(variationIndex));
 
     public static bool IsMarkGlyph(FontMetrics fontMetrics, ushort glyphId, GlyphShapingData shapingData)
     {
@@ -300,7 +318,9 @@ internal static class AdvancedTypographicUtils
         var collection = iterator.Collection;
 
         var i = 0;
-        while (i < sequence.Length && i < MaxContextLength && offset < collection.Count)
+        // CodeBrix: also stop below index 0 - a backtrack sequence at the start of the text walked to index -1
+        // and threw ArgumentOutOfRangeException (upstream checked only the upper bound).
+        while (i < sequence.Length && i < MaxContextLength && offset >= 0 && offset < collection.Count)
         {
             if (!condition(sequence[i], collection.GetGlyphShapingData(offset))) break;
 

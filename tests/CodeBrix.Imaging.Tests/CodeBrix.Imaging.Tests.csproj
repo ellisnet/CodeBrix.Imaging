@@ -13,6 +13,9 @@
     <None Remove="SampleFiles\fonts\Nabla-Regular-VariableFont_EDPT_EHLT.ttf" />
     <None Remove="SampleFiles\fonts\NotoColorEmoji-Regular.ttf" />
     <None Remove="SampleFiles\fonts\Roboto-Regular.ttf" />
+    <None Remove="SampleFiles\fonts\RobotoVariable\Roboto.ttf" />
+    <None Remove="SampleFiles\fonts\SourceCodeProCff2\SourceCodeVF-Upright.otf" />
+    <None Remove="SampleFiles\fonts\SourceSerif4Cff2\SourceSerif4Variable-Roman.otf" />
     <None Remove="SampleFiles\MakeGrayscaleAnd8Bit_from_BMP_reference.bmp" />
     <None Remove="SampleFiles\MakeGrayscaleAnd8Bit_from_JPG_reference.bmp" />
     <None Remove="SampleFiles\MakeGrayscaleAnd8Bit_from_PNG_reference.bmp" />
@@ -49,6 +52,9 @@
     <EmbeddedResource Include="SampleFiles\fonts\Nabla-Regular-VariableFont_EDPT_EHLT.ttf" />
     <EmbeddedResource Include="SampleFiles\fonts\NotoColorEmoji-Regular.ttf" />
     <EmbeddedResource Include="SampleFiles\fonts\Roboto-Regular.ttf" />
+    <EmbeddedResource Include="SampleFiles\fonts\RobotoVariable\Roboto.ttf" />
+    <EmbeddedResource Include="SampleFiles\fonts\SourceCodeProCff2\SourceCodeVF-Upright.otf" />
+    <EmbeddedResource Include="SampleFiles\fonts\SourceSerif4Cff2\SourceSerif4Variable-Roman.otf" />
     <EmbeddedResource Include="SampleFiles\ExportAs8bppGrayscaleBmp_from_BMP_BmpIndexingMode_Normal_reference.bmp" />
     <EmbeddedResource Include="SampleFiles\ExportAs8bppGrayscaleBmp_from_BMP_BmpIndexingMode_SystemDrawingCompatible_reference.bmp" />
     <EmbeddedResource Include="SampleFiles\ExportAs8bppGrayscaleBmp_from_JPG_BmpIndexingMode_Normal_reference.bmp" />

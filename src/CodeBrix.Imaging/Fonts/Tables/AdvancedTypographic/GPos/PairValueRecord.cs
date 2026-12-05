@@ -20,6 +20,12 @@ internal readonly struct PairValueRecord
     /// <param name="valueFormat1">The types of data in valueRecord1 — for the first glyph in the pair (may be zero).</param>
     /// <param name="valueFormat2">The types of data in valueRecord2 — for the first glyph in the pair (may be zero).</param>
     public PairValueRecord(BigEndianBinaryReader reader, ValueFormat valueFormat1, ValueFormat valueFormat2)
+        : this(reader, valueFormat1, valueFormat2, -1)
+    {
+    }
+
+    public PairValueRecord(BigEndianBinaryReader reader, ValueFormat valueFormat1, ValueFormat valueFormat2,
+        long parentOffset)
     {
         // +--------------+------------------+--------------------------------------------------------------------------------------+
         // | Type         | Name             | Description                                                                          |
@@ -31,8 +37,8 @@ internal readonly struct PairValueRecord
         // | ValueRecord  | valueRecord2     | Positioning data for the second glyph in the pair.                                   |
         // +--------------+------------------+--------------------------------------------------------------------------------------+
         SecondGlyph = reader.ReadUInt16();
-        ValueRecord1 = new ValueRecord(reader, valueFormat1);
-        ValueRecord2 = new ValueRecord(reader, valueFormat2);
+        ValueRecord1 = new ValueRecord(reader, valueFormat1, parentOffset);
+        ValueRecord2 = new ValueRecord(reader, valueFormat2, parentOffset);
     }
 
     /// <summary>
