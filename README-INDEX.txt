@@ -12,11 +12,12 @@ AGENT-README FILES (consumer documentation, one per NuGet package)
   AGENT-README.txt
       CodeBrix.Imaging.ApacheLicenseForever — fully managed 2D image
       processing, font handling and text rendering for .NET: load, save and
-      convert BMP/GIF/JPEG/PBM/PNG/TGA/TIFF/WebP, resize and transform,
-      filter, quantize, composite, read and write metadata, draw text, and
-      turn scene-linear float renders into display images (AgX view
-      transform, LUT chains and looks with .cube support, pluggable
-      colour-management providers).
+      convert BMP/GIF/JPEG/JPEG XL/PBM/PNG/TGA/TIFF/WebP, resize and
+      transform, filter, quantize, composite, read and write metadata, draw
+      text, hand pixels to graphics libraries such as Skia, and turn
+      scene-linear float renders into display images (AgX view transform,
+      LUT chains and looks with .cube support, pluggable colour-management
+      providers).
 
 MAINTAINER AND EXTRAS
 ---------------------

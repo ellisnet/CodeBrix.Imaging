@@ -99,7 +99,9 @@ KEY NAMESPACES / USINGS
     CodeBrix.Imaging.PixelFormats
         The 29 pixel structs (Rgba32, Rgb24, Bgra32, L8, ...), IPixel<TPixel>,
         PixelOperations<TPixel>, PixelColorBlendingMode,
-        PixelAlphaCompositionMode, PixelConversionModifiers.
+        PixelAlphaCompositionMode, PixelConversionModifiers,
+        PixelAlphaRepresentation, RawPixelBuffer and RawPixelLayout (pixel
+        hand-over to graphics libraries - see PIXEL ACCESS).
 
     CodeBrix.Imaging.Formats
         IImageFormat, IImageEncoder, IImageDecoder, ImageFormatManager,
@@ -1249,6 +1251,104 @@ if you need that. Disposing or leaking the image while still holding the
 returned Memory/Span can corrupt memory.
 `DangerousGetPixelRowMemory` throws ArgumentOutOfRangeException for an
 out-of-range row index.
+
+4. HANDING PIXELS TO A GRAPHICS LIBRARY (RawPixelBuffer)
+-------------------------------------------------------
+To give decoded pixels to a native graphics library - Skia through
+CodeBrix.GraphicsCore or SkiaSharp, a GPU texture upload, a UI framework's
+bitmap - use RawPixelBuffer (namespace CodeBrix.Imaging.PixelFormats). It is
+plain bytes plus everything needed to read them correctly, so the three usual
+mistakes (wrong alpha type, assuming the image is one contiguous block, losing
+the colour profile) cannot happen. CodeBrix.Imaging itself has no dependency
+on any graphics library.
+
+    // Out of Imaging (instance methods on Image / Image<TPixel>):
+    public RawPixelBuffer ToRawPixelBuffer(
+        RawPixelLayout layout = RawPixelLayout.Rgba8888)        // first frame
+    public RawPixelBuffer ToRawPixelBuffer(int frameIndex,
+        RawPixelLayout layout = RawPixelLayout.Rgba8888)        // any frame
+    // Decode any supported format straight to a buffer (first frame):
+    public static RawPixelBuffer Image.LoadRawPixelBuffer(string path,
+        RawPixelLayout layout = RawPixelLayout.Rgba8888)
+    public static RawPixelBuffer Image.LoadRawPixelBuffer(Stream stream,
+        RawPixelLayout layout = RawPixelLayout.Rgba8888)
+    //   (both also with a leading Configuration parameter)
+
+    // Back into Imaging (padded rows, premultiplied or opaque pixels):
+    public static Image<TPixel> Image.LoadPixelData<TPixel>(
+        RawPixelBuffer buffer, IImageFormat expectedFormat = null)
+    //   (also with a leading Configuration parameter)
+
+    public sealed class RawPixelBuffer
+    {
+        public RawPixelBuffer(byte[] pixels, int width, int height,
+            int rowBytes, RawPixelLayout layout,
+            PixelAlphaRepresentation alpha, byte[] iccProfile = null)
+        public byte[] Pixels { get; }        // used as given, not copied
+        public int Width { get; }
+        public int Height { get; }
+        public int RowBytes { get; }         // stride; row y at y * RowBytes
+        public int BytesPerPixel { get; }    // 4, 8 or 16
+        public RawPixelLayout Layout { get; }
+        public PixelAlphaRepresentation Alpha { get; }
+        public byte[] IccProfile { get; }    // null = sRGB
+        public static int GetBytesPerPixel(RawPixelLayout layout)
+    }
+
+A buffer made by CodeBrix.Imaging always has tightly packed rows (RowBytes =
+Width * BytesPerPixel, top row first, even when the image is stored in
+several memory blocks), straight alpha (PixelAlphaRepresentation.Unassociated)
+and the image's ICC profile bytes, or null when the image has none (the
+samples are then sRGB). Any pixel type converts to any layout; a type with no
+alpha comes out opaque. The buffer owns its own copy of the pixels.
+
+The RawPixelLayout member names are Skia's SKColorType names, so the mapping
+is one-to-one:
+
+    RawPixelLayout  channels in memory         Imaging type  SKColorType
+    Rgba8888        R,G,B,A 8-bit (0..255)     Rgba32        Rgba8888
+    Bgra8888        B,G,R,A 8-bit (0..255)     Bgra32        Bgra8888
+    Rgba16161616    R,G,B,A 16-bit (0..65535)  Rgba64        Rgba16161616
+    RgbaF32         R,G,B,A float (0..1)       RgbaVector    RgbaF32
+
+    PixelAlphaRepresentation   SKAlphaType
+    Unassociated (straight)    Unpremul
+    Associated (premultiplied) Premul
+    None (opaque)              Opaque
+
+Multi-byte channels are in the machine's native byte order, as Skia expects.
+Use Rgba8888 unless more than 8 bits per channel must survive (16-bit PNG or
+TIFF, HDR JPEG XL): then Rgba16161616 or RgbaF32.
+
+Into CodeBrix.GraphicsCore (namespace CodeBrix.GraphicsCore.Skia; the same
+code works with SkiaSharp):
+
+    RawPixelBuffer px = Image.LoadRawPixelBuffer("scan.tiff");
+    var info = new SKImageInfo(px.Width, px.Height, SKColorType.Rgba8888,
+        SKAlphaType.Unpremul,
+        px.IccProfile == null ? null : SKColorSpace.CreateIcc(px.IccProfile));
+    using SKImage image = SKImage.FromPixelCopy(info, px.Pixels, px.RowBytes);
+
+This is also how a GraphicsCore application shows formats Skia cannot decode
+itself: TIFF, TGA, PBM and JPEG XL. EXIF orientation is not applied (Skia's
+own decoders do not apply it either); call image.Mutate(x => x.AutoOrient())
+before ToRawPixelBuffer when it matters.
+
+Back from Skia (pixels read from a surface are usually premultiplied, and a
+bitmap's rows may be padded):
+
+    var back = new RawPixelBuffer(bitmap.Bytes, bitmap.Width, bitmap.Height,
+        bitmap.RowBytes, RawPixelLayout.Rgba8888,
+        PixelAlphaRepresentation.Associated);
+    using Image<Rgba32> copy = Image.LoadPixelData<Rgba32>(back);
+
+LoadPixelData converts premultiplied pixels to straight alpha (rounded to
+nearest; a fully transparent pixel becomes 0,0,0,0), forces alpha to opaque
+for PixelAlphaRepresentation.None, skips row padding, converts to TPixel, and
+sets the buffer's ICC profile on the image. The RawPixelBuffer constructor
+throws ArgumentNullException for null pixels, ArgumentOutOfRangeException for
+a non-positive size, a row shorter than Width * BytesPerPixel or an undefined
+layout/alpha value, and ArgumentException when the array is too short.
 
 ================================================================================
 
@@ -3589,8 +3689,10 @@ COMMON PITFALLS TO AVOID
     produces ambiguous-reference errors.
 
  6. DO NOT call Image.LoadPixelData with three arguments. The IImageFormat
-    fourth argument is mandatory here (CS1501 otherwise). Pass
-    PngFormat.Instance or whichever format applies.
+    fourth argument is mandatory here. Pass PngFormat.Instance or whichever
+    format applies. Without it the compiler reports CS1503 against the
+    LoadPixelData(Configuration, RawPixelBuffer, IImageFormat) overload -
+    the fix is still the missing fourth argument.
 
  7. DO NOT feed BGRA bytes to LoadPixelData<Rgba32>. Red and blue will be
     swapped. Use LoadPixelDataFromBgra.
@@ -3681,6 +3783,13 @@ COMMON PITFALLS TO AVOID
     "Bold" face to be picked by FontVariation.Weight(700). HintingMode is
     ignored for instances, and variation values only apply to a font that
     has the matching axis (FontStyle still selects faces in a family).
+
+26. DO NOT hand Imaging pixels to Skia (CodeBrix.GraphicsCore, SkiaSharp) as
+    premultiplied. Imaging pixels are straight alpha: SKAlphaType.Premul makes
+    every partly transparent pixel the wrong colour. Use ToRawPixelBuffer /
+    LoadRawPixelBuffer and map its Layout and Alpha one-to-one (see PIXEL
+    ACCESS, "4. HANDING PIXELS TO A GRAPHICS LIBRARY"); it also packs the rows
+    and carries the ICC profile.
 
 ================================================================================
 
@@ -3909,6 +4018,9 @@ PIXELS
     Indexer         image[x, y] = new Rgba32(r, g, b, a)     (generic only)
     Rows            image.ProcessPixelRows(a => a.GetRowSpan(y))
     Copy out        image.CopyPixelDataTo(span)
+    To Skia etc.    image.ToRawPixelBuffer() | Image.LoadRawPixelBuffer(path)
+    From Skia etc.  Image.LoadPixelData<Rgba32>(new RawPixelBuffer(bytes, w, h,
+                        rowBytes, layout, PixelAlphaRepresentation.Associated))
     Convert         image.CloneAs<Rgb24>()
 
 TEXT   (using CodeBrix.Imaging.Fonts; using CodeBrix.Imaging.Fonts.Rendering;)
