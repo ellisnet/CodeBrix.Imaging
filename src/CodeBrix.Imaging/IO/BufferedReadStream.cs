@@ -51,7 +51,7 @@ internal sealed class BufferedReadStream : Stream
 
         this.BaseStream = stream;
         this.Length = stream.Length;
-        this.Position = (int)stream.Position;
+        this.Position = stream.Position;
         this.BufferSize = configuration.StreamProcessingBufferSize;
         this.maxBufferIndex = this.BufferSize - 1;
         this.readBuffer = ArrayPool<byte>.Shared.Rent(this.BufferSize);
@@ -212,7 +212,7 @@ internal sealed class BufferedReadStream : Stream
         if (this.readerPosition != baseStream.Position)
         {
             baseStream.Seek(this.readerPosition, SeekOrigin.Begin);
-            this.readerPosition = (int)baseStream.Position;
+            this.readerPosition = baseStream.Position;
         }
 
         // Reset to trigger full read on next attempt.
@@ -230,11 +230,12 @@ internal sealed class BufferedReadStream : Stream
                 break;
 
             case SeekOrigin.Current:
-                this.Position += offset;
+                this.Position = checked(this.readerPosition + offset);
                 break;
 
             case SeekOrigin.End:
-                this.Position = this.Length - offset;
+                // Stream convention: the new position is Length + offset (offset is usually negative).
+                this.Position = checked(this.Length + offset);
                 break;
         }
 

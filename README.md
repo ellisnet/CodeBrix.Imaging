@@ -33,7 +33,7 @@ The package has no NuGet dependencies, no native libraries and no platform-speci
 * Image compositing (drawing one image onto another)
 * Color spaces and pixel formats
 * View transforms for scene-linear float renders: a built-in AgX view transform (sRGB and Display P3), LUT chains and looks with `.cube` reading, writing and baking, and a provider interface for external color management. CodeBrix.Imaging includes no third-party LUTs.
-* Image metadata (EXIF, IPTC, XMP)
+* Image metadata (EXIF, IPTC, XMP, ICC color profiles)
 * Quantization and dithering
 * Animated GIF and JPEG XL frames
 * 8bpp grayscale BMP export (with optional System.Drawing-compatible mode)

@@ -47,10 +47,17 @@ public static partial class ImageExtensions
     /// <param name="encoder">The encoder to save the image with.</param>
     /// <exception cref="ArgumentNullException">The path is null.</exception>
     /// <exception cref="ArgumentNullException">The encoder is null.</exception>
+    /// <exception cref="ObjectDisposedException">
+    /// The image has been disposed. The file is not created or truncated in that case.
+    /// </exception>
     public static void Save(this Image source, string path, IImageEncoder encoder)
     {
         Guard.NotNull(path, nameof(path));
         Guard.NotNull(encoder, nameof(encoder));
+
+        // Fail before the file is created: creating it truncates any existing content.
+        source.EnsureNotDisposed();
+
         using (var fs = source.GetConfiguration().FileSystem.Create(path))
         {
             source.Save(fs, encoder);
@@ -66,6 +73,13 @@ public static partial class ImageExtensions
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
     /// <exception cref="ArgumentNullException">The path is null.</exception>
     /// <exception cref="ArgumentNullException">The encoder is null.</exception>
+    /// <exception cref="ObjectDisposedException">
+    /// The image has been disposed. The file is not created or truncated in that case.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was canceled. When it is already canceled on entry,
+    /// the file is not created or truncated.
+    /// </exception>
     /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
     public static async Task SaveAsync(
         this Image source,
@@ -75,6 +89,10 @@ public static partial class ImageExtensions
     {
         Guard.NotNull(path, nameof(path));
         Guard.NotNull(encoder, nameof(encoder));
+
+        // Fail before the file is created: creating it truncates any existing content.
+        source.EnsureNotDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
 
         using (var fs = source.GetConfiguration().FileSystem.Create(path))
         {

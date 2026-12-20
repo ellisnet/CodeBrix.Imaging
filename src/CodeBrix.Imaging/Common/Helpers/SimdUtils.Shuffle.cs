@@ -52,6 +52,12 @@ internal static partial class SimdUtils
     {
         VerifyShuffle4SpanInput(source, dest);
 
+        // BGRA <-> RGBA: whole vector blocks with the portable vector APIs, where the hardware accelerates them
+        if (typeof(TShuffle) == typeof(ZYXWShuffle4))
+        {
+            Shuffle4SwapFirstAndThirdReduce(ref source, ref dest);
+        }
+
 #if SUPPORTS_RUNTIME_INTRINSICS
             HwIntrinsics.Shuffle4Reduce(ref source, ref dest, shuffle.Control);
 #endif

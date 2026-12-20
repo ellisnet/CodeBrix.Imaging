@@ -26,29 +26,35 @@ internal class PlainDecoder
     /// <param name="stream">The stream to read the data from.</param>
     /// <param name="colorType">The ColorType to decode.</param>
     /// <param name="componentType">Data type of the pixles components.</param>
-    public static void Process<TPixel>(Configuration configuration, Buffer2D<TPixel> pixels, BufferedReadStream stream, PbmColorType colorType, PbmComponentType componentType)
+    /// <param name="maxValue">The maximum sample value declared in the header (ignored for black and white).</param>
+    /// <remarks>
+    /// If the raster ends early, the pixels read so far are kept and the remaining pixels are left untouched.
+    /// As in earlier versions, a stray character where a sample should start reads as a sample of 0 (white for black
+    /// and white), and a stray character directly after a number is ignored.
+    /// </remarks>
+    public static void Process<TPixel>(Configuration configuration, Buffer2D<TPixel> pixels, BufferedReadStream stream, PbmColorType colorType, PbmComponentType componentType, int maxValue)
         where TPixel : unmanaged, IPixel<TPixel>
     {
         if (colorType == PbmColorType.Grayscale)
         {
             if (componentType == PbmComponentType.Byte)
             {
-                ProcessGrayscale(configuration, pixels, stream);
+                ProcessGrayscale(configuration, pixels, stream, maxValue);
             }
             else
             {
-                ProcessWideGrayscale(configuration, pixels, stream);
+                ProcessWideGrayscale(configuration, pixels, stream, maxValue);
             }
         }
         else if (colorType == PbmColorType.Rgb)
         {
             if (componentType == PbmComponentType.Byte)
             {
-                ProcessRgb(configuration, pixels, stream);
+                ProcessRgb(configuration, pixels, stream, maxValue);
             }
             else
             {
-                ProcessWideRgb(configuration, pixels, stream);
+                ProcessWideRgb(configuration, pixels, stream, maxValue);
             }
         }
         else
@@ -57,7 +63,31 @@ internal class PlainDecoder
         }
     }
 
-    private static void ProcessGrayscale<TPixel>(Configuration configuration, Buffer2D<TPixel> pixels, BufferedReadStream stream)
+    /// <summary>
+    /// Reads the next decimal sample, skipping whitespace and comments before it, and scales it to 0..targetMax.
+    /// </summary>
+    /// <returns><see langword="false"/> if the raster ended before another sample.</returns>
+    private static bool TryReadSample(BufferedReadStream stream, int maxValue, int targetMax, out int sample)
+    {
+        sample = 0;
+        if (!stream.SkipWhitespaceAndComments())
+        {
+            return false;
+        }
+
+        if (!stream.ReadDecimal(out var value))
+        {
+            // Lenient, as in earlier versions: a stray character reads as a sample of 0.
+            stream.ReadByte();
+            return true;
+        }
+
+        stream.SkipStrayTerminator();
+        sample = PbmDecoderCore.ScaleSample(value, maxValue, targetMax);
+        return true;
+    }
+
+    private static void ProcessGrayscale<TPixel>(Configuration configuration, Buffer2D<TPixel> pixels, BufferedReadStream stream, int maxValue)
         where TPixel : unmanaged, IPixel<TPixel>
     {
         var width = pixels.Width;
@@ -66,34 +96,27 @@ internal class PlainDecoder
         using var row = allocator.Allocate<L8>(width);
         var rowSpan = row.GetSpan();
 
-        var eofReached = false;
         for (var y = 0; y < height; y++)
         {
-            for (var x = 0; x < width; x++)
+            var count = 0;
+            while (count < width && TryReadSample(stream, maxValue, 255, out var value))
             {
-                stream.ReadDecimal(out var value);
-                rowSpan[x] = new L8((byte)value);
-                eofReached = !stream.SkipWhitespaceAndComments();
-                if (eofReached)
-                {
-                    break;
-                }
+                rowSpan[count++] = new L8((byte)value);
             }
 
-            var pixelSpan = pixels.DangerousGetRowSpan(y);
             PixelOperations<TPixel>.Instance.FromL8(
                 configuration,
-                rowSpan,
-                pixelSpan);
+                rowSpan.Slice(0, count),
+                pixels.DangerousGetRowSpan(y).Slice(0, count));
 
-            if (eofReached)
+            if (count < width)
             {
                 return;
             }
         }
     }
 
-    private static void ProcessWideGrayscale<TPixel>(Configuration configuration, Buffer2D<TPixel> pixels, BufferedReadStream stream)
+    private static void ProcessWideGrayscale<TPixel>(Configuration configuration, Buffer2D<TPixel> pixels, BufferedReadStream stream, int maxValue)
         where TPixel : unmanaged, IPixel<TPixel>
     {
         var width = pixels.Width;
@@ -102,34 +125,27 @@ internal class PlainDecoder
         using var row = allocator.Allocate<L16>(width);
         var rowSpan = row.GetSpan();
 
-        var eofReached = false;
         for (var y = 0; y < height; y++)
         {
-            for (var x = 0; x < width; x++)
+            var count = 0;
+            while (count < width && TryReadSample(stream, maxValue, 65535, out var value))
             {
-                stream.ReadDecimal(out var value);
-                rowSpan[x] = new L16((ushort)value);
-                eofReached = !stream.SkipWhitespaceAndComments();
-                if (eofReached)
-                {
-                    break;
-                }
+                rowSpan[count++] = new L16((ushort)value);
             }
 
-            var pixelSpan = pixels.DangerousGetRowSpan(y);
             PixelOperations<TPixel>.Instance.FromL16(
                 configuration,
-                rowSpan,
-                pixelSpan);
+                rowSpan.Slice(0, count),
+                pixels.DangerousGetRowSpan(y).Slice(0, count));
 
-            if (eofReached)
+            if (count < width)
             {
                 return;
             }
         }
     }
 
-    private static void ProcessRgb<TPixel>(Configuration configuration, Buffer2D<TPixel> pixels, BufferedReadStream stream)
+    private static void ProcessRgb<TPixel>(Configuration configuration, Buffer2D<TPixel> pixels, BufferedReadStream stream, int maxValue)
         where TPixel : unmanaged, IPixel<TPixel>
     {
         var width = pixels.Width;
@@ -138,45 +154,30 @@ internal class PlainDecoder
         using var row = allocator.Allocate<Rgb24>(width);
         var rowSpan = row.GetSpan();
 
-        var eofReached = false;
         for (var y = 0; y < height; y++)
         {
-            for (var x = 0; x < width; x++)
+            var count = 0;
+            while (count < width &&
+                TryReadSample(stream, maxValue, 255, out var red) &&
+                TryReadSample(stream, maxValue, 255, out var green) &&
+                TryReadSample(stream, maxValue, 255, out var blue))
             {
-                if (!stream.ReadDecimal(out var red) ||
-                    !stream.SkipWhitespaceAndComments() ||
-                    !stream.ReadDecimal(out var green) ||
-                    !stream.SkipWhitespaceAndComments())
-                {
-                    // Reached EOF before reading a full RGB value
-                    eofReached = true;
-                    break;
-                }
-
-                stream.ReadDecimal(out var blue);
-
-                rowSpan[x] = new Rgb24((byte)red, (byte)green, (byte)blue);
-                eofReached = !stream.SkipWhitespaceAndComments();
-                if (eofReached)
-                {
-                    break;
-                }
+                rowSpan[count++] = new Rgb24((byte)red, (byte)green, (byte)blue);
             }
 
-            var pixelSpan = pixels.DangerousGetRowSpan(y);
             PixelOperations<TPixel>.Instance.FromRgb24(
                 configuration,
-                rowSpan,
-                pixelSpan);
+                rowSpan.Slice(0, count),
+                pixels.DangerousGetRowSpan(y).Slice(0, count));
 
-            if (eofReached)
+            if (count < width)
             {
                 return;
             }
         }
     }
 
-    private static void ProcessWideRgb<TPixel>(Configuration configuration, Buffer2D<TPixel> pixels, BufferedReadStream stream)
+    private static void ProcessWideRgb<TPixel>(Configuration configuration, Buffer2D<TPixel> pixels, BufferedReadStream stream, int maxValue)
         where TPixel : unmanaged, IPixel<TPixel>
     {
         var width = pixels.Width;
@@ -185,38 +186,23 @@ internal class PlainDecoder
         using var row = allocator.Allocate<Rgb48>(width);
         var rowSpan = row.GetSpan();
 
-        var eofReached = false;
         for (var y = 0; y < height; y++)
         {
-            for (var x = 0; x < width; x++)
+            var count = 0;
+            while (count < width &&
+                TryReadSample(stream, maxValue, 65535, out var red) &&
+                TryReadSample(stream, maxValue, 65535, out var green) &&
+                TryReadSample(stream, maxValue, 65535, out var blue))
             {
-                if (!stream.ReadDecimal(out var red) ||
-                    !stream.SkipWhitespaceAndComments() ||
-                    !stream.ReadDecimal(out var green) ||
-                    !stream.SkipWhitespaceAndComments())
-                {
-                    // Reached EOF before reading a full RGB value
-                    eofReached = true;
-                    break;
-                }
-
-                stream.ReadDecimal(out var blue);
-
-                rowSpan[x] = new Rgb48((ushort)red, (ushort)green, (ushort)blue);
-                eofReached = !stream.SkipWhitespaceAndComments();
-                if (eofReached)
-                {
-                    break;
-                }
+                rowSpan[count++] = new Rgb48((ushort)red, (ushort)green, (ushort)blue);
             }
 
-            var pixelSpan = pixels.DangerousGetRowSpan(y);
             PixelOperations<TPixel>.Instance.FromRgb48(
                 configuration,
-                rowSpan,
-                pixelSpan);
+                rowSpan.Slice(0, count),
+                pixels.DangerousGetRowSpan(y).Slice(0, count));
 
-            if (eofReached)
+            if (count < width)
             {
                 return;
             }
@@ -232,28 +218,29 @@ internal class PlainDecoder
         using var row = allocator.Allocate<L8>(width);
         var rowSpan = row.GetSpan();
 
-        var eofReached = false;
         for (var y = 0; y < height; y++)
         {
-            for (var x = 0; x < width; x++)
+            // Each pixel is a single '0' (white) or '1' (black); whitespace between them is optional.
+            // Lenient, as in earlier versions: other digits read as black, other stray characters as white, and a
+            // stray character directly after a digit is ignored.
+            var count = 0;
+            while (count < width && stream.SkipWhitespaceAndComments())
             {
-                stream.ReadDecimal(out var value);
-
-                rowSpan[x] = value == 0 ? White : Black;
-                eofReached = !stream.SkipWhitespaceAndComments();
-                if (eofReached)
+                var value = stream.ReadByte();
+                var isDigit = (uint)(value - 0x30) <= 9;
+                rowSpan[count++] = isDigit && value != 0x30 ? Black : White;
+                if (isDigit)
                 {
-                    break;
+                    stream.SkipStrayTerminator();
                 }
             }
 
-            var pixelSpan = pixels.DangerousGetRowSpan(y);
             PixelOperations<TPixel>.Instance.FromL8(
                 configuration,
-                rowSpan,
-                pixelSpan);
+                rowSpan.Slice(0, count),
+                pixels.DangerousGetRowSpan(y).Slice(0, count));
 
-            if (eofReached)
+            if (count < width)
             {
                 return;
             }

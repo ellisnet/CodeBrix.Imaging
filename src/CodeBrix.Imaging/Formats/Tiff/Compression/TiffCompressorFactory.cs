@@ -12,6 +12,7 @@ namespace CodeBrix.Imaging.Formats.Tiff.Compression; //Was previously: namespace
 internal static class TiffCompressorFactory
 {
     public static TiffBaseCompressor Create(
+        Configuration configuration,
         TiffCompression method,
         Stream output,
         MemoryAllocator allocator,
@@ -36,7 +37,7 @@ internal static class TiffCompressorFactory
             case TiffCompression.Jpeg:
                 DebugGuard.IsTrue(compressionLevel == DeflateCompressionLevel.DefaultCompression, "No deflate compression level is expected to be set");
                 DebugGuard.IsTrue(predictor == TiffPredictor.None, "Predictor should only be used with lzw or deflate compression");
-                return new TiffJpegCompressor(output, allocator, width, bitsPerPixel);
+                return new TiffJpegCompressor(configuration, output, allocator, width, bitsPerPixel);
 
             case TiffCompression.PackBits:
                 DebugGuard.IsTrue(compressionLevel == DeflateCompressionLevel.DefaultCompression, "No deflate compression level is expected to be set");

@@ -13,7 +13,8 @@ public sealed class JxlRawImageEncoding
     /// <summary>Gets or sets an optional preview with the same channel descriptions as the image.</summary>
     /// <remarks>The caller retains ownership of the preview frame. It must be an ordinary replacement frame without reference dependencies.</remarks>
     public JxlRawFrame Preview { get; set; }
-    /// <summary>Gets or sets an enumerated color encoding instead of the default sRGB/gray encoding. An ICC profile cannot be supplied at the same time.</summary>
+    /// <summary>Gets or sets an enumerated color encoding instead of the default sRGB/gray encoding (or the image's ICC profile).</summary>
+    /// <remarks>When set, it takes precedence over an ICC profile in the raw image's metadata: that profile is not written and the samples are not converted.</remarks>
     public JxlColorEncodingInfo ColorEncoding { get; set; }
     /// <summary>Gets or sets sixteen opsin values: a row-major 3x3 inverse matrix, three biases, three quantization biases and one numerator.</summary>
     /// <remarks>Values are rounded to binary16 before encoding. Null uses the standard matrix and biases.</remarks>

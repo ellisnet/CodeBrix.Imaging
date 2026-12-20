@@ -38,7 +38,12 @@ public sealed class ColorTransformTag
     /// <summary>Gets the description of the transform that produced the image.</summary>
     public string TransformName { get; }
 
-    /// <summary>Gets the display encoding of the produced image.</summary>
+    /// <summary>
+    /// Gets the display encoding of the produced image. The image's <see cref="Metadata.ImageMetadata.IccProfile"/>
+    /// describes it for <see cref="DisplayEncoding.DisplayP3"/>, is <see langword="null"/> for
+    /// <see cref="DisplayEncoding.Srgb"/> (a missing profile means sRGB) and is <see langword="null"/> for
+    /// <see cref="DisplayEncoding.Other"/>, whose meaning only the transform's author knows.
+    /// </summary>
     public DisplayEncoding OutputEncoding { get; }
 
     /// <summary>Gets the provider that was asked for, or <see langword="null"/> when the transform was passed in directly.</summary>

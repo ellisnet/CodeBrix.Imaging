@@ -72,6 +72,26 @@ public class TextRun
         return text.Slice(start, length);
     }
 
+    /// <summary>
+    ///     Creates a shallow copy of this run, of the same runtime type, so layout can adjust a private copy
+    ///     (its font or range) without changing the caller's run. Every property, including those of
+    ///     derived run types, keeps its value.
+    /// </summary>
+    /// <returns>The copy.</returns>
+    internal TextRun CopyForLayout()
+    {
+        return (TextRun)MemberwiseClone();
+    }
+
+    /// <summary>
+    ///     Throws <see cref="ArgumentOutOfRangeException" /> when <see cref="Start" /> or <see cref="End" /> is
+    ///     negative, or <see cref="End" /> is not after <see cref="Start" />.
+    /// </summary>
+    internal void Validate()
+    {
+        ValidateRange(Start, End);
+    }
+
     /// <inheritdoc />
     public override string ToString()
     {

@@ -774,7 +774,7 @@ internal sealed partial class IccDataWriter
         var count = 0;
         for (var i = 0; i < value.Data.Length; i++)
         {
-            count += this.WriteFix16(value.Data[i] * 256d);
+            count += this.WriteFix16(value.Data[i]);
         }
 
         return count;

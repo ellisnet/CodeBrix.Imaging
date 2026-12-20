@@ -94,12 +94,14 @@ public class JxlLinearColorTests
     }
 
     [Fact]
-    public void an_icc_profile_and_a_color_encoding_together_are_refused()
+    public void an_explicit_color_encoding_takes_precedence_over_an_icc_profile()
     {
         using Image<RgbaVector> image = CreateImage(1);
         image.Metadata.IccProfile = new IccProfile(JxlIccSynthesis.Create(new JxlColorEncoding()));
         using MemoryStream output = new();
-        Assert.Throws<ArgumentException>(() => new JxlEncoder { Lossless = true, ColorEncoding = JxlColorEncodingInfo.LinearSrgb }.Encode(image, output));
+        new JxlEncoder { Lossless = true, ColorEncoding = JxlColorEncodingInfo.LinearSrgb }.Encode(image, output);
+        using MemoryStream untagged = Encode(new JxlEncoder { Lossless = true, ColorEncoding = JxlColorEncodingInfo.LinearSrgb });
+        Assert.Equal(untagged.ToArray(), output.ToArray());
     }
 
     [Fact]

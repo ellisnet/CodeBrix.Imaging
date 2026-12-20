@@ -41,6 +41,18 @@ public abstract class IccTagDataEntry : IEquatable<IccTagDataEntry>
     /// </summary>
     public IccProfileTag TagSignature { get; set; }
 
+    /// <summary>
+    /// Creates a shallow copy of this entry that carries another tag signature and shares this entry's data.
+    /// </summary>
+    /// <param name="tagSignature">The tag signature of the copy</param>
+    /// <returns>The copy</returns>
+    internal IccTagDataEntry WithTagSignature(IccProfileTag tagSignature)
+    {
+        var copy = (IccTagDataEntry)this.MemberwiseClone();
+        copy.TagSignature = tagSignature;
+        return copy;
+    }
+
     /// <inheritdoc/>
     public override bool Equals(object obj)
     {

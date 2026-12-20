@@ -15,12 +15,14 @@ namespace CodeBrix.Imaging.Formats.Jxl.Color;
 
 internal static class JxlIccSynthesis
 {
-    internal static byte[] Create(JxlColorEncoding encoding)
+    // A null description keeps the generated "CodeBrix JPEG XL ..." text; callers that know a common
+    // name for the encoding (for example "Display P3") pass it, because viewers show it as the profile name.
+    internal static byte[] Create(JxlColorEncoding encoding, string description = null)
     {
         if (encoding.WantIcc || encoding.ColorSpace is not (0 or 1)) { throw new ArgumentException("An enumerated RGB or grayscale encoding is required.", nameof(encoding)); }
         JxlEnumeratedColorSpace color = new(encoding, 10000);
         List<(uint Signature, byte[] Data)> tags = [];
-        tags.Add((0x64657363, Text($"CodeBrix JPEG XL {(encoding.ColorSpace == 1 ? "Gray" : "RGB")} WP{encoding.WhitePoint} P{encoding.Primaries} TF{(encoding.HasGamma ? "Gamma" + encoding.Gamma : encoding.TransferFunction)}")));
+        tags.Add((0x64657363, Text(description ?? $"CodeBrix JPEG XL {(encoding.ColorSpace == 1 ? "Gray" : "RGB")} WP{encoding.WhitePoint} P{encoding.Primaries} TF{(encoding.HasGamma ? "Gamma" + encoding.Gamma : encoding.TransferFunction)}")));
         tags.Add((0x63707274, Text("Copyright (c) 2026 Jeremy Ellis and contributors; Apache-2.0")));
         tags.Add((0x77747074, Xyz(encoding.ColorSpace == 1 ? color.WhiteXyz : new(.9642f, 1, .8249f))));
         byte[] curve = Curve(encoding, color);

@@ -52,9 +52,9 @@ internal sealed class JxlEncoderCore(JxlEncoder options) : IImageEncoderInternal
         bool gray = typeof(TPixel) == typeof(L8) || typeof(TPixel) == typeof(L16) || typeof(TPixel) == typeof(La16) || typeof(TPixel) == typeof(La32);
         bool alpha = pixel.AlphaRepresentation != PixelAlphaRepresentation.None;
         JxlBitDepth depth = PixelDepth<TPixel>();
-        byte[] icc = image.Metadata.IccProfile?.ToByteArray();
-        if (icc != null && options.ColorEncodingSnapshot != null)
-        { throw new ArgumentException("Choose an ICC profile or an enumerated color encoding.", nameof(image)); }
+        // An explicit enumerated encoding describes the samples and takes precedence over the image's
+        // profile, which is then neither checked nor written; no samples are converted either way.
+        byte[] icc = options.ColorEncodingSnapshot == null ? image.Metadata.IccProfile?.ToByteArray() : null;
         if (icc != null)
         {
             if (icc.Length < 128) { throw new ArgumentException("The ICC profile is truncated.", nameof(image)); }

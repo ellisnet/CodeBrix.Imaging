@@ -22,6 +22,13 @@ namespace CodeBrix.Imaging.ViewTransforms;
 /// <see cref="Metadata.ImageMetadata.ColorTransformTag"/> records which transform and provider produced it and whether a
 /// fallback happened.
 /// </para>
+/// <para>
+/// The image's <see cref="Metadata.ImageMetadata.IccProfile"/> describes the display encoding the transform produced:
+/// an ICC profile for <see cref="DisplayEncoding.DisplayP3"/>, none for <see cref="DisplayEncoding.Srgb"/> (a missing
+/// profile means sRGB) and none for <see cref="DisplayEncoding.Other"/>, which the caller must describe. A profile set
+/// in <see cref="ViewTransformOptions.IccProfile"/> replaces the automatic one. The profile is metadata only; it never
+/// changes the pixels.
+/// </para>
 /// <para>The source film is never modified. CodeBrix.Imaging includes no third-party LUTs.</para>
 /// </remarks>
 public static class ViewTransform

@@ -28,9 +28,12 @@ See "JPEG XL TESTS AND FIXTURE TOOLS" in MAINTAINER-README.txt for commands
 and environment-variable opt-ins.
 
 NOTE: several tests write their output images to a scratch folder chosen at
-compile time by a TESTING_ON_<OS>_<USER>_USER preprocessor constant, and they
-throw if that folder does not exist. See the TESTING section of
-MAINTAINER-README.txt before running the suite on a new machine.
+compile time by a TESTING_ON_<OS>_<USER>_USER preprocessor constant (C:\Temp
+unless the Debug configuration names another one), and they throw if that
+folder does not exist. On Linux and macOS the simplest way is to run the test
+executable from its output folder with a relative folder named `C:\Temp`
+beside it. See the TESTING section of MAINTAINER-README.txt before running
+the suite on a new machine.
 
 OPTIONAL / EMBEDDED TEST DATA
 =============================
@@ -47,14 +50,18 @@ reference tests are skipped unless explicitly enabled as documented above.
       test-image-01.jpg
       test-image-01.png
 
-  Byte-exact reference output for the 8bpp grayscale BMP export — 30 files
-  covering the cross-product of source format (BMP / JPG / PNG), colour matrix
-  (default, BT.601, BT.709, and a deliberately red-heavy custom matrix) and
-  BmpIndexingMode (Normal / SystemDrawingCompatible):
+  Byte-exact reference output for the 8bpp grayscale BMP export, covering
+  each source format (BMP / JPG / PNG) and BmpIndexingMode (Normal /
+  SystemDrawingCompatible), without a colour matrix and with each matrix
+  (default, BT.601, BT.709, and a deliberately red-heavy custom matrix):
       ExportAs8bppGrayscaleBmp_*_reference.bmp
 
   These reference files are the specification for that exporter. Do not
   regenerate them casually — a diff there means the exporter's output changed.
+
+  Most codec and metadata tests (PNG, PBM, TIFF, ICC profiles and others)
+  need no sample files at all: they build their input bytes in code from the
+  format specifications.
 
 FONTS USED BY THE TESTS
 =======================
@@ -89,7 +96,7 @@ Not extras exactly, but for completeness: README.md, AGENT-README.txt,
 MAINTAINER-README.txt, EXTRAS-README.txt and README-INDEX.txt at the repo
 root are documentation. See README-INDEX.txt for the map.
 
-The twelve README.md files under src/CodeBrix.Imaging/ are vendored upstream
+The README.md files under src/CodeBrix.Imaging/ are vendored upstream
 notes that came with the forked source. They are not part of this
 repository's documentation set and are deliberately left as their original
 authors wrote them.

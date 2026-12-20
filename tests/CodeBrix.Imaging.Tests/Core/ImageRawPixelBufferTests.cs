@@ -185,6 +185,46 @@ public class ImageRawPixelBufferTests
     }
 
     [Fact]
+    public void LoadRawPixelBuffer_carries_a_TIFF_profile_from_the_frame_metadata()
+    {
+        //Arrange: the TIFF decoder puts an embedded profile on the frame, not the image
+        byte[] profileBytes = CodeBrix.Imaging.Formats.Jxl.Color.JxlIccSynthesis.Create(
+            new CodeBrix.Imaging.Formats.Jxl.Headers.JxlColorEncoding { ColorSpace = 0, WhitePoint = 1, Primaries = 11, TransferFunction = 13 });
+        using var source = CreatePattern();
+        source.Metadata.IccProfile = new IccProfile(profileBytes);
+        using var tiff = new MemoryStream();
+        source.Save(tiff, new CodeBrix.Imaging.Formats.Tiff.TiffEncoder());
+        tiff.Position = 0;
+
+        //Act
+        RawPixelBuffer buffer = Image.LoadRawPixelBuffer(tiff);
+
+        //Assert
+        buffer.IccProfile.Should().Equal(profileBytes);
+    }
+
+    [Fact]
+    public void ToRawPixelBuffer_prefers_the_image_profile_over_the_frame_profile()
+    {
+        //Arrange
+        var imageProfile = new byte[] { 0, 0, 0, 12, 1, 1, 1, 1, 1, 1, 1, 1 };
+        var frameProfile = new byte[] { 0, 0, 0, 12, 2, 2, 2, 2, 2, 2, 2, 2 };
+        using var withBoth = CreatePattern();
+        withBoth.Metadata.IccProfile = new IccProfile(imageProfile);
+        withBoth.Frames.RootFrame.Metadata.IccProfile = new IccProfile(frameProfile);
+        using var frameOnly = CreatePattern();
+        frameOnly.Frames.RootFrame.Metadata.IccProfile = new IccProfile(frameProfile);
+
+        //Act
+        RawPixelBuffer both = withBoth.ToRawPixelBuffer();
+        RawPixelBuffer onlyFrame = frameOnly.ToRawPixelBuffer();
+
+        //Assert
+        both.IccProfile.Should().Equal(imageProfile);
+        onlyFrame.IccProfile.Should().Equal(frameProfile);
+    }
+
+    [Fact]
     public void ToRawPixelBuffer_reads_the_requested_frame_of_an_animation()
     {
         //Arrange

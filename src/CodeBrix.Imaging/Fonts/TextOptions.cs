@@ -196,6 +196,12 @@ public class TextOptions
 
     /// <summary>
     ///     Gets or sets an optional collection of text runs to apply to the body of text.
+    ///     <para />
+    ///     Runs are measured in graphemes, with an exclusive <see cref="TextRun.End" />. Any graphemes no run
+    ///     covers (before, between or after the runs, however few) use <see cref="Font" />, as does a run whose
+    ///     <see cref="TextRun.Font" /> is null. Where runs overlap, the later-starting run wins; runs starting at
+    ///     or after the end of the text are ignored. Measuring and rendering never change the runs, so the same
+    ///     options can be reused for any text.
     /// </summary>
     public IReadOnlyList<TextRun> TextRuns { get; set; } = Array.Empty<TextRun>();
 }

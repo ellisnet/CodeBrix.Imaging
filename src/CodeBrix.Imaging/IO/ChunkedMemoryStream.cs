@@ -70,7 +70,7 @@ internal sealed class ChunkedMemoryStream : Stream
         {
             this.EnsureNotDisposed();
 
-            var length = 0;
+            long length = 0;
             var chunk = this.memoryChunk;
             while (chunk != null)
             {
@@ -103,7 +103,7 @@ internal sealed class ChunkedMemoryStream : Stream
                 return 0;
             }
 
-            var pos = 0;
+            long pos = 0;
             var chunk = this.memoryChunk;
             while (chunk != this.readChunk)
             {
@@ -132,7 +132,7 @@ internal sealed class ChunkedMemoryStream : Stream
             this.readChunk = null;
             this.readOffset = 0;
 
-            var leftUntilAtPos = (int)value;
+            var leftUntilAtPos = value;
             var chunk = this.memoryChunk;
             while (chunk != null)
             {
@@ -142,7 +142,7 @@ internal sealed class ChunkedMemoryStream : Stream
                 {
                     // The desired position is in this chunk
                     this.readChunk = chunk;
-                    this.readOffset = leftUntilAtPos;
+                    this.readOffset = (int)leftUntilAtPos;
                     break;
                 }
 

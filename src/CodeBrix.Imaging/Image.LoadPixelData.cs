@@ -5,6 +5,7 @@ using System;
 using System.Runtime.InteropServices;
 using CodeBrix.Imaging.Formats;
 using CodeBrix.Imaging.Memory;
+using CodeBrix.Imaging.Metadata;
 using CodeBrix.Imaging.PixelFormats;
 using CodeBrix.Imaging.PixelFormats.Utils;
 
@@ -178,9 +179,18 @@ public abstract partial class Image
         var count = (int)longCount;
         Guard.MustBeGreaterThanOrEqualTo(data.Length, count, nameof(data));
 
-        var image = new Image<TPixel>(configuration, width, height, expectedFormat);
-        data = data.Slice(0, count);
-        data.CopyTo(image.Frames.RootFrame.PixelBuffer.FastMemoryGroup);
+        // Every pixel is overwritten by the copy below, so the pixel memory is not cleared first
+        var image = Image<TPixel>.CreateForFullOverwrite(configuration, width, height, new ImageMetadata(expectedFormat));
+        try
+        {
+            data = data.Slice(0, count);
+            data.CopyTo(image.Frames.RootFrame.PixelBuffer.FastMemoryGroup);
+        }
+        catch
+        {
+            image.Dispose();
+            throw;
+        }
 
         return image;
     }
@@ -281,7 +291,8 @@ public abstract partial class Image
         var byteCount = (int)longByteCount;
         Guard.MustBeGreaterThanOrEqualTo(data.Length, byteCount, nameof(data));
 
-        var image = new Image<Rgba32>(configuration, width, height, expectedFormat);
+        // Every pixel is overwritten by the conversion below, so the pixel memory is not cleared first
+        var image = Image<Rgba32>.CreateForFullOverwrite(configuration, width, height, new ImageMetadata(expectedFormat));
 
         try
         {
@@ -289,8 +300,9 @@ public abstract partial class Image
 
             // Convert BGRA to RGBA using the SIMD-optimized PixelConverter, writing
             // directly into the image's pixel buffer segments. This handles potentially
-            // discontiguous memory groups while using hardware-accelerated (AVX2/SSSE3)
-            // channel reordering for maximum throughput.
+            // discontiguous memory groups; the channel reordering uses the portable 256-bit or
+            // 128-bit vector shuffle the runtime accelerates on the machine, and scalar code
+            // for the rest.
             IMemoryGroup<Rgba32> memoryGroup = image.Frames.RootFrame.PixelBuffer.FastMemoryGroup;
             foreach (var memory in memoryGroup)
             {

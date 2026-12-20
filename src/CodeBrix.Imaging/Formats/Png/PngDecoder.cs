@@ -26,9 +26,12 @@ public sealed class PngDecoder : IImageDecoder, IPngDecoderOptions, IImageInfoDe
     /// <inheritdoc />
     public Image Decode(Configuration configuration, Stream stream, CancellationToken cancellationToken)
     {
+        // Identify only the colour type and bit depth first, then return to where the PNG data starts
+        // (which is not necessarily the start of the stream) to decode it as the matching pixel type.
+        var startPosition = stream.Position;
         PngDecoderCore decoder = new(configuration, true);
         var info = decoder.Identify(configuration, stream, cancellationToken);
-        stream.Position = 0;
+        stream.Position = startPosition;
 
         var meta = info.Metadata.GetPngMetadata();
         var color = meta.ColorType.GetValueOrDefault();

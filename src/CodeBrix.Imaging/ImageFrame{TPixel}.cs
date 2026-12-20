@@ -59,18 +59,31 @@ public sealed class ImageFrame<TPixel> : ImageFrame, IPixelSource<TPixel>
     /// <param name="height">The height of the image in pixels.</param>
     /// <param name="metadata">The metadata.</param>
     internal ImageFrame(Configuration configuration, int width, int height, ImageFrameMetadata metadata)
+        : this(configuration, width, height, metadata, AllocationOptions.Clean)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ImageFrame{TPixel}" /> class, validating the size before any
+    /// pixel memory is allocated.
+    /// </summary>
+    /// <param name="configuration">The configuration which allows altering default behaviour or extending the library.</param>
+    /// <param name="width">The width of the image in pixels.</param>
+    /// <param name="height">The height of the image in pixels.</param>
+    /// <param name="metadata">The metadata.</param>
+    /// <param name="allocationOptions"><see cref="AllocationOptions.Clean"/> for zeroed pixels;
+    /// <see cref="AllocationOptions.None"/> only when the caller overwrites every pixel before anyone can read the
+    /// frame, because the memory may then hold whatever a previous user of pooled memory left in it.</param>
+    internal ImageFrame(Configuration configuration, int width, int height, ImageFrameMetadata metadata, AllocationOptions allocationOptions)
         : base(configuration, width, height, metadata)
     {
-        Guard.MustBeGreaterThan(width, 0, nameof(width));
-        Guard.MustBeGreaterThan(height, 0, nameof(height));
-        Guard.MustBeLessThanOrEqualTo(width, MaxDimension, nameof(width));
-        Guard.MustBeLessThanOrEqualTo(height, MaxDimension, nameof(height));
+        GuardSize(width, height);
 
         this.PixelBuffer = this.GetConfiguration().MemoryAllocator.Allocate2D<TPixel>(
             width,
             height,
             configuration.PreferContiguousImageBuffers,
-            AllocationOptions.Clean);
+            allocationOptions);
     }
 
     /// <summary>
@@ -154,11 +167,34 @@ public sealed class ImageFrame<TPixel> : ImageFrame, IPixelSource<TPixel>
             source.PixelBuffer.Width,
             source.PixelBuffer.Height,
             configuration.PreferContiguousImageBuffers);
-        source.PixelBuffer.FastMemoryGroup.CopyTo(this.PixelBuffer.FastMemoryGroup);
+        try
+        {
+            source.PixelBuffer.FastMemoryGroup.CopyTo(this.PixelBuffer.FastMemoryGroup);
+        }
+        catch
+        {
+            // The new frame is never handed out, so release its memory here
+            this.PixelBuffer.Dispose();
+            throw;
+        }
     }
 
     /// <inheritdoc/>
     public Buffer2D<TPixel> PixelBuffer { get; private set; }
+
+    /// <summary>
+    /// Throws when a frame of the given size cannot exist: each side must be from 1 to <see cref="MaxDimension"/>.
+    /// The checks and exceptions are the ones every frame constructor applies.
+    /// </summary>
+    /// <param name="width">The width in pixels.</param>
+    /// <param name="height">The height in pixels.</param>
+    internal static void GuardSize(int width, int height)
+    {
+        Guard.MustBeGreaterThan(width, 0, nameof(width));
+        Guard.MustBeGreaterThan(height, 0, nameof(height));
+        Guard.MustBeLessThanOrEqualTo(width, MaxDimension, nameof(width));
+        Guard.MustBeLessThanOrEqualTo(height, MaxDimension, nameof(height));
+    }
 
     /// <summary>
     /// Gets or sets the pixel at the specified position.
@@ -417,12 +453,20 @@ public sealed class ImageFrame<TPixel> : ImageFrame, IPixelSource<TPixel>
         }
 
         var target = new ImageFrame<TPixel2>(configuration, this.Width, this.Height, this.Metadata.DeepClone());
-        var operation = new RowIntervalOperation<TPixel2>(this.PixelBuffer, target.PixelBuffer, configuration);
+        try
+        {
+            var operation = new RowIntervalOperation<TPixel2>(this.PixelBuffer, target.PixelBuffer, configuration);
 
-        ParallelRowIterator.IterateRowIntervals(
-            configuration,
-            this.Bounds(),
-            in operation);
+            ParallelRowIterator.IterateRowIntervals(
+                configuration,
+                this.Bounds(),
+                in operation);
+        }
+        catch
+        {
+            target.Dispose();
+            throw;
+        }
 
         return target;
     }

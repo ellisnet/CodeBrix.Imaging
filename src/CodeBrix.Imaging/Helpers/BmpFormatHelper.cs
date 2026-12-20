@@ -589,6 +589,9 @@ public static class BmpFormatHelper
         ArgumentNullException.ThrowIfNull(image);
         ValidatePath(path);
 
+        // Fail before the file is created: creating it truncates any existing content.
+        image.EnsureNotDisposed();
+
         using var stream = new FileStream(path, FileMode.Create, FileAccess.Write);
         ExportAs8bppGrayscaleBmpFormat(image, stream, colorMatrix, indexingMode);
     }
@@ -626,6 +629,10 @@ public static class BmpFormatHelper
     {
         ArgumentNullException.ThrowIfNull(image);
         ValidatePath(path);
+
+        // Fail before the file is created: creating it truncates any existing content.
+        image.EnsureNotDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
 
         await using var stream = new FileStream(
             path, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true);

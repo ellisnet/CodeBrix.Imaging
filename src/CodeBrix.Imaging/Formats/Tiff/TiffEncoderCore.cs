@@ -9,6 +9,7 @@ using CodeBrix.Imaging.Advanced;
 using CodeBrix.Imaging.Compression.Zlib;
 using CodeBrix.Imaging.Formats.Tiff.Compression;
 using CodeBrix.Imaging.Formats.Tiff.Constants;
+using CodeBrix.Imaging.Formats.Tiff.Utils;
 using CodeBrix.Imaging.Formats.Tiff.Writers;
 using CodeBrix.Imaging.Memory;
 using CodeBrix.Imaging.Metadata;
@@ -148,7 +149,10 @@ internal sealed class TiffEncoderCore : IImageEncoderInternals
         // Make sure, the Encoder options makes sense in combination with each other.
         this.SanitizeAndSetEncoderOptions(bitsPerPixel, image.PixelType.BitsPerPixel, photometricInterpretation, compression, predictor);
 
-        using var writer = new TiffStreamWriter(stream);
+        // TIFF offsets count from the first byte of the TIFF header. When the header does not go at the start of the
+        // stream, write through a window whose position zero is where the header goes.
+        using var window = TiffStreamWindow.CreateIfOffset(stream);
+        using var writer = new TiffStreamWriter((Stream)window ?? stream);
         var ifdMarker = this.WriteHeader(writer);
 
         var metadataImage = image;
@@ -206,6 +210,7 @@ internal sealed class TiffEncoderCore : IImageEncoderInternals
         where TPixel : unmanaged, IPixel<TPixel>
     {
         using var compressor = TiffCompressorFactory.Create(
+            this.configuration,
             this.CompressionType ?? TiffCompression.None,
             writer.BaseStream,
             this.memoryAllocator,

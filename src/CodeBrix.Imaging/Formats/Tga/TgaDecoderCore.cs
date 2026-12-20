@@ -81,6 +81,8 @@ internal sealed class TgaDecoderCore : IImageDecoderInternals
     public Image<TPixel> Decode<TPixel>(BufferedReadStream stream, CancellationToken cancellationToken)
         where TPixel : unmanaged, IPixel<TPixel>
     {
+        // Owned here until it is returned: every unsuccessful exit after the allocation disposes it.
+        Image<TPixel> image = null;
         try
         {
             var origin = this.ReadFileHeader(stream);
@@ -97,7 +99,7 @@ internal sealed class TgaDecoderCore : IImageDecoderInternals
                 throw new UnknownImageFormatException("Width or height cannot be 0");
             }
 
-            Image<TPixel> image = new(this.Configuration, this.fileHeader.Width, this.fileHeader.Height, this.metadata);
+            image = new Image<TPixel>(this.Configuration, this.fileHeader.Width, this.fileHeader.Height, this.metadata);
             var pixels = image.GetRootFramePixelBuffer();
 
             if (this.fileHeader.ColorMapType == 1)
@@ -211,7 +213,13 @@ internal sealed class TgaDecoderCore : IImageDecoderInternals
         }
         catch (IndexOutOfRangeException e)
         {
+            image?.Dispose();
             throw new ImageFormatException("TGA image does not have a valid format.", e);
+        }
+        catch
+        {
+            image?.Dispose();
+            throw;
         }
     }
 

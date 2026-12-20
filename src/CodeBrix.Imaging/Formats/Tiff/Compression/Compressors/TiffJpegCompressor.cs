@@ -12,10 +12,11 @@ namespace CodeBrix.Imaging.Formats.Tiff.Compression.Compressors; //Was previousl
 
 internal class TiffJpegCompressor : TiffBaseCompressor
 {
-    public TiffJpegCompressor(Stream output, MemoryAllocator memoryAllocator, int width, int bitsPerPixel, TiffPredictor predictor = TiffPredictor.None)
+    private readonly Configuration configuration;
+
+    public TiffJpegCompressor(Configuration configuration, Stream output, MemoryAllocator memoryAllocator, int width, int bitsPerPixel, TiffPredictor predictor = TiffPredictor.None)
         : base(output, memoryAllocator, width, bitsPerPixel, predictor)
-    {
-    }
+        => this.configuration = configuration ?? Configuration.Default;
 
     /// <inheritdoc/>
     public override TiffCompression Method => TiffCompression.Jpeg;
@@ -32,7 +33,8 @@ internal class TiffJpegCompressor : TiffBaseCompressor
         var width = pixelCount / height;
 
         using var memoryStream = new MemoryStream();
-        var image = Image.LoadPixelData<Rgb24>(rows, width, height, TiffFormat.Instance);
+        // The temporary image is allocated through the encoding image's configuration and released after use.
+        using var image = Image.LoadPixelData<Rgb24>(this.configuration, rows, width, height, TiffFormat.Instance);
         image.Save(memoryStream, new JpegEncoder()
         {
             ColorType = JpegColorType.Rgb

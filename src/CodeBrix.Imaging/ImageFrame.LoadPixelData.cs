@@ -5,6 +5,7 @@ using System;
 using System.Runtime.InteropServices;
 using CodeBrix.Imaging.Advanced;
 using CodeBrix.Imaging.Memory;
+using CodeBrix.Imaging.Metadata;
 using CodeBrix.Imaging.PixelFormats;
 
 namespace CodeBrix.Imaging; //Was previously: namespace SixLabors.ImageSharp;
@@ -45,10 +46,18 @@ public partial class ImageFrame
         var count = (int)longCount;
         Guard.MustBeGreaterThanOrEqualTo(data.Length, count, nameof(data));
 
-        var image = new ImageFrame<TPixel>(configuration, width, height);
-
-        data = data.Slice(0, count);
-        data.CopyTo(image.PixelBuffer.FastMemoryGroup);
+        // Every pixel is overwritten by the copy below, so the pixel memory is not cleared first
+        var image = new ImageFrame<TPixel>(configuration, width, height, new ImageFrameMetadata(), AllocationOptions.None);
+        try
+        {
+            data = data.Slice(0, count);
+            data.CopyTo(image.PixelBuffer.FastMemoryGroup);
+        }
+        catch
+        {
+            image.Dispose();
+            throw;
+        }
 
         return image;
     }

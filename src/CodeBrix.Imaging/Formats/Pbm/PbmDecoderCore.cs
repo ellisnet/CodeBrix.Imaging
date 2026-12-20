@@ -7,7 +7,6 @@ using CodeBrix.Imaging.IO;
 using CodeBrix.Imaging.Memory;
 using CodeBrix.Imaging.Metadata;
 using CodeBrix.Imaging.PixelFormats;
-using CodeBrix.Imaging.Processing;
 
 namespace CodeBrix.Imaging.Formats.Pbm; //Was previously: namespace SixLabors.ImageSharp.Formats.Pbm;
 
@@ -55,8 +54,6 @@ internal sealed class PbmDecoderCore : IImageDecoderInternals
     /// <inheritdoc/>
     Size IImageDecoderInternals.Dimensions => this.PixelSize;
 
-    private bool NeedsUpscaling => this.ColorType != PbmColorType.BlackAndWhite && this.maxPixelValue is not 255 and not 65535;
-
     /// <inheritdoc/>
     public Image<TPixel> Decode<TPixel>(BufferedReadStream stream, CancellationToken cancellationToken)
         where TPixel : unmanaged, IPixel<TPixel>
@@ -65,12 +62,15 @@ internal sealed class PbmDecoderCore : IImageDecoderInternals
 
         var image = new Image<TPixel>(this.Configuration, this.PixelSize.Width, this.PixelSize.Height, this.Metadata);
 
-        var pixels = image.GetRootFramePixelBuffer();
-
-        this.ProcessPixels(stream, pixels);
-        if (this.NeedsUpscaling)
+        try
         {
-            this.ProcessUpscaling(image);
+            var pixels = image.GetRootFramePixelBuffer();
+            this.ProcessPixels(stream, pixels);
+        }
+        catch
+        {
+            image.Dispose();
+            throw;
         }
 
         return image;
@@ -81,8 +81,9 @@ internal sealed class PbmDecoderCore : IImageDecoderInternals
     {
         this.ProcessHeader(stream);
 
-        // BlackAndWhite pixels are encoded into a byte.
-        var bitsPerPixel = this.ComponentType == PbmComponentType.Short ? 16 : 8;
+        // BlackAndWhite pixels are reported as one byte per pixel; RGB counts all three components.
+        var bitsPerComponent = this.ComponentType == PbmComponentType.Short ? 16 : 8;
+        var bitsPerPixel = this.ColorType == PbmColorType.Rgb ? bitsPerComponent * 3 : bitsPerComponent;
         return new ImageInfo(
             new PixelTypeInfo(bitsPerPixel), 
             this.PixelSize.Width, 
@@ -145,36 +146,51 @@ internal sealed class PbmDecoderCore : IImageDecoderInternals
                 throw new InvalidImageContentException("Unknown of not implemented image type encountered.");
         }
 
-        if (!stream.SkipWhitespaceAndComments() ||
-            !stream.ReadDecimal(out var width) ||
-            !stream.SkipWhitespaceAndComments() ||
-            !stream.ReadDecimal(out var height) ||
-            !stream.SkipWhitespaceAndComments())
+        var isBinary = this.Encoding == PbmEncoding.Binary;
+        var isBlackAndWhite = this.ColorType == PbmColorType.BlackAndWhite;
+        var width = ReadHeaderInteger(stream, true);
+        var height = ReadHeaderInteger(stream, !(isBinary && isBlackAndWhite));
+        if (width < 1 || height < 1)
         {
-            ThrowPrematureEof();
+            throw new InvalidImageContentException("PBM image width and height must be at least 1.");
         }
 
         if (this.ColorType != PbmColorType.BlackAndWhite)
         {
-            if (!stream.ReadDecimal(out this.maxPixelValue))
+            this.maxPixelValue = ReadHeaderInteger(stream, !isBinary);
+            if (this.maxPixelValue is < 1 or > PbmConstants.MaxLength)
             {
-                ThrowPrematureEof();
+                throw new InvalidImageContentException("PBM maximum sample value must be between 1 and 65535.");
             }
 
-            if (this.maxPixelValue > 255)
-            {
-                this.ComponentType = PbmComponentType.Short;
-            }
-            else
-            {
-                this.ComponentType = PbmComponentType.Byte;
-            }
-
-            stream.SkipWhitespaceAndComments();
+            this.ComponentType = this.maxPixelValue > 255 ? PbmComponentType.Short : PbmComponentType.Byte;
         }
         else
         {
+            this.maxPixelValue = 1;
             this.ComponentType = PbmComponentType.Bit;
+        }
+
+        if (isBinary)
+        {
+            // Exactly one byte (whitespace, per the specification) separates the last header value from the raster;
+            // everything after it is sample data, even bytes that look like whitespace or a comment. As in the
+            // reference Netpbm library, a comment directly after the last value is skipped and the line end that
+            // closes it is the separator. A non-whitespace separator is accepted, as in earlier versions.
+            var delimiter = stream.ReadByte();
+            if (delimiter == 0x23)
+            {
+                do
+                {
+                    delimiter = stream.ReadByte();
+                }
+                while (delimiter is >= 0 and not 0x0a and not 0x0d);
+            }
+
+            if (delimiter < 0)
+            {
+                ThrowPrematureEof();
+            }
         }
 
         this.PixelSize = new Size(width, height);
@@ -187,24 +203,70 @@ internal sealed class PbmDecoderCore : IImageDecoderInternals
         static void ThrowPrematureEof() => throw new InvalidImageContentException("Reached EOF while reading the header.");
     }
 
+    /// <summary>
+    /// Reads one unsigned decimal header value, skipping the whitespace and comments before it.
+    /// The byte that ends the value is left unread, unless <paramref name="skipStrayTerminator"/> is set and that byte
+    /// is not whitespace or a comment start, in which case it is consumed (lenient behaviour of earlier versions).
+    /// </summary>
+    /// <param name="stream">The input stream.</param>
+    /// <param name="skipStrayTerminator">Whether to consume a stray non-whitespace byte that ends the value.</param>
+    /// <returns>The value.</returns>
+    /// <exception cref="InvalidImageContentException">The header is truncated or does not contain a decimal value here.</exception>
+    private static int ReadHeaderInteger(BufferedReadStream stream, bool skipStrayTerminator)
+    {
+        if (!stream.SkipWhitespaceAndComments())
+        {
+            throw new InvalidImageContentException("Reached EOF while reading the header.");
+        }
+
+        if (!stream.ReadDecimal(out var value))
+        {
+            throw new InvalidImageContentException("Expected a decimal number in the PBM header.");
+        }
+
+        if (value == int.MaxValue)
+        {
+            throw new InvalidImageContentException("PBM header value is out of range.");
+        }
+
+        if (skipStrayTerminator)
+        {
+            stream.SkipStrayTerminator();
+        }
+
+        return value;
+    }
+
+    /// <summary>
+    /// Scales a sample from the range 0..<paramref name="maxValue"/> to 0..<paramref name="targetMax"/>, rounding to nearest
+    /// as (value * targetMax + maxValue / 2) / maxValue with 64-bit arithmetic. Values above <paramref name="maxValue"/>
+    /// are clamped to <paramref name="targetMax"/>. When <paramref name="maxValue"/> equals <paramref name="targetMax"/> the
+    /// mapping is the identity.
+    /// </summary>
+    /// <param name="value">The sample read from the file (non-negative).</param>
+    /// <param name="maxValue">The maxval from the header (1 to 65535).</param>
+    /// <param name="targetMax">The maximum of the destination sample type (255 or 65535).</param>
+    /// <returns>The scaled sample.</returns>
+    internal static int ScaleSample(int value, int maxValue, int targetMax)
+    {
+        if (value >= maxValue)
+        {
+            return targetMax;
+        }
+
+        return (int)((((ulong)(uint)value * (uint)targetMax) + ((uint)maxValue >> 1)) / (uint)maxValue);
+    }
+
     private void ProcessPixels<TPixel>(BufferedReadStream stream, Buffer2D<TPixel> pixels)
         where TPixel : unmanaged, IPixel<TPixel>
     {
         if (this.Encoding == PbmEncoding.Binary)
         {
-            BinaryDecoder.Process(this.Configuration, pixels, stream, this.ColorType, this.ComponentType);
+            BinaryDecoder.Process(this.Configuration, pixels, stream, this.ColorType, this.ComponentType, this.maxPixelValue);
         }
         else
         {
-            PlainDecoder.Process(this.Configuration, pixels, stream, this.ColorType, this.ComponentType);
+            PlainDecoder.Process(this.Configuration, pixels, stream, this.ColorType, this.ComponentType, this.maxPixelValue);
         }
-    }
-
-    private void ProcessUpscaling<TPixel>(Image<TPixel> image)
-        where TPixel : unmanaged, IPixel<TPixel>
-    {
-        var maxAllocationValue = this.ComponentType == PbmComponentType.Short ? 65535 : 255;
-        float factor = maxAllocationValue / this.maxPixelValue;
-        image.Mutate(x => x.Brightness(factor));
     }
 }

@@ -97,7 +97,7 @@ KEY NAMESPACES / USINGS
         ColorBlindnessMode, BinaryThresholdMode, TaperSide, TaperCorner.
 
     CodeBrix.Imaging.PixelFormats
-        The 29 pixel structs (Rgba32, Rgb24, Bgra32, L8, ...), IPixel<TPixel>,
+        The pixel structs (Rgba32, Rgb24, Bgra32, L8, ...), IPixel<TPixel>,
         PixelOperations<TPixel>, PixelColorBlendingMode,
         PixelAlphaCompositionMode, PixelConversionModifiers,
         PixelAlphaRepresentation, RawPixelBuffer and RawPixelLayout (pixel
@@ -451,7 +451,17 @@ Examples:
     string dataPayload = image.ToBase64String(JpegFormat.Instance);
 
 `Save(path)` throws NotSupportedException if the extension is not one of the
-nine supported formats. Use `DetectEncoder` to test first.
+supported formats. Use `DetectEncoder` to test first.
+
+A save checks the image and the cancellation token before it writes
+anything. Saving a disposed image throws ObjectDisposedException, and a token
+that is already canceled throws OperationCanceledException; in both cases a
+path save neither creates nor truncates the file, and a stream save writes
+nothing (the built-in encoders' Encode/EncodeAsync, called directly, behave
+the same way). A failure part-way through encoding can still leave a partial
+file - there is no atomic replace, so write to a temporary file and move it
+into place if you need one. Metadata.ExpectedFormat changes only after a
+successful save.
 
 4. FORMAT DETECTION AND IDENTIFICATION
 --------------------------------------
@@ -493,15 +503,22 @@ Rectangle.
 
     using var stream = File.OpenRead("unknown");
     var format = Image.DetectFormat(stream);      // reads only the header;
-                                                  // null if unrecognised
-    stream.Position = 0;                          // REQUIRED — see below
+                                                  // null if unrecognised;
+                                                  // the position is put back
     var info = Image.Identify(stream);            // reads only the header
     Console.WriteLine($"{format.Name} {info.Width}x{info.Height}");
+    stream.Position = 0;                          // REQUIRED — see below
+    using var image = Image.Load(stream);
 
 STREAM POSITION: with the default configuration
 `Configuration.ReadOrigin` is `ReadOrigin.Current`, so every Load/Identify/
-DetectFormat starts reading at the stream's CURRENT position and leaves it
-advanced. Reset `stream.Position = 0` between calls, or set
+DetectFormat starts reading at the stream's CURRENT position, and detection
+judges only the bytes from that position on. Load and Identify leave the
+stream advanced. DetectFormat on a seekable stream puts the position back
+where it was. DetectFormatAsync reads only the header and then leaves the
+stream at its end (a seekable stream by seeking, a forward-only stream by
+reading it to the end). Reset `stream.Position = 0` after Identify or Load
+before reading the same stream again, or set
 `configuration.ReadOrigin = ReadOrigin.Begin` on your own Configuration and
 the library will rewind seekable streams for you. Non-seekable streams (an
 HTTP request body, for instance) are buffered internally, so they work
@@ -552,9 +569,11 @@ BGRA SOURCE DATA (PDFium, Direct2D, Cairo, GDI+, ...) — CodeBrix-only API:
         Configuration configuration, ReadOnlySpan<byte> data, int width, int height,
         IImageFormat expectedFormat)
 
-It always returns Image<Rgba32> and reorders the channels internally with
-SIMD (AVX2 eight pixels at a time, SSSE3 four at a time) straight into the
-image buffer — no scalar swap loop and no intermediate array.
+It always returns Image<Rgba32> and reorders the channels straight into the
+image buffer, with no intermediate array. The reordering uses the portable
+.NET vector shuffle (256-bit or 128-bit, whichever the runtime accelerates on
+the machine, so x64, ARM64 and other architectures run the same assembly),
+with scalar code for the remainder or when no vector support is available.
 
     using var page = Image.LoadPixelDataFromBgra(bgra, 2550, 3300,
                                                  PngFormat.Instance);
@@ -609,7 +628,8 @@ PngEncoder (CodeBrix.Imaging.Formats.Png)
     PngChunkFilter? ChunkFilter            None | ExcludePhysicalChunk |
                                            ExcludeGammaChunk |
                                            ExcludeExifChunk |
-                                           ExcludeTextChunks | ExcludeAll
+                                           ExcludeTextChunks |
+                                           ExcludeIccProfileChunk | ExcludeAll
     bool IgnoreMetadata
     PngTransparentColorMode TransparentColorMode    Preserve | Clear
 
@@ -622,7 +642,23 @@ PngEncoder (CodeBrix.Imaging.Formats.Png)
         ChunkFilter = PngChunkFilter.ExcludeAll
     });
 
+    Metadata.IccProfile is written as an iCCP chunk right after IHDR (so it
+    precedes PLTE and IDAT). ChunkFilter = ExcludeIccProfileChunk,
+    ExcludeAll or IgnoreMetadata leaves it out; the other Exclude* flags do
+    not. No sRGB chunk is
+    written, and gAMA only for a positive gamma. TransparentColorMode.Clear
+    turns a pixel into transparent black only when its alpha is zero at the
+    precision written: with 16-bit output an alpha of 1 in 65535 is kept.
+    PngTextData with a null LanguageTag or TranslatedKeyword is written with
+    that field empty.
+
 PngDecoder      bool IgnoreMetadata
+    An iCCP chunk is read into Metadata.IccProfile by Load and Identify
+    (unless IgnoreMetadata). The profile only describes the pixels; nothing
+    is converted. An invalid, duplicate (only the first counts), misplaced
+    (after PLTE or IDAT) or oversized (more than 50,000,000 bytes inflated)
+    profile is ignored. A truncated zTXt or iTXt chunk is skipped rather than
+    failing the load.
 
 JpegEncoder (CodeBrix.Imaging.Formats.Jpeg)
     int? Quality                           1..100; null = keep the source
@@ -708,6 +744,23 @@ TiffDecoder
     bool IgnoreMetadata
     FrameDecodingMode DecodingMode         All | First
 
+    A TIFF may start part-way through a seekable stream: Load and Identify
+    take its offsets relative to the stream position they start at, and a save
+    into a seekable stream that is not at position 0 writes a self-contained
+    TIFF whose offsets count from its own header (the same bytes as a save at
+    position 0). A TIFF that an older build of this library wrote at a
+    non-zero stream position counts its offsets from the start of the stream;
+    it still loads from that same position through a fallback - when the
+    header-relative read fails, the decoder reads the file once more with
+    absolute offsets, and if both fail it reports the header-relative error
+    (so a bad file at a non-zero position is parsed twice; a file that reads
+    correctly is parsed once). The encoder writes classic TIFF; BigTIFF is
+    read only. An embedded ICC profile is read into each frame's metadata
+    (image.Frames[i].Metadata.IccProfile), and the first frame's profile
+    also into image.Metadata.IccProfile; the encoder writes
+    image.Metadata.IccProfile. JPEG-compressed strips are decoded with the
+    caller's Configuration and cancellation token.
+
 TgaEncoder (CodeBrix.Imaging.Formats.Tga)
     TgaBitsPerPixel? BitsPerPixel          Pixel8 | Pixel16 | Pixel24 | Pixel32
     TgaCompression Compression             None | RunLength (default RunLength)
@@ -718,6 +771,32 @@ PbmEncoder (CodeBrix.Imaging.Formats.Pbm)
     PbmComponentType? ComponentType        Bit | Byte | Short
 
 TgaDecoder and PbmDecoder take no options.
+
+PBM / PGM / PPM (Netpbm P1-P6) rules:
+  * Binary 16-bit samples (maxval above 255, ComponentType Short) are read
+    and written most significant byte first, as the Netpbm specification
+    requires, on every machine. See COMMON PITFALLS for 16-bit files written
+    by older builds of this library.
+  * Samples are scaled to the full 8-bit range (maxval up to 255) or 16-bit
+    range (maxval above 255) as they are read: with T = 255 or 65535,
+    scaled = (value * T + maxval / 2) / maxval in integer arithmetic (nearest,
+    an exact half rounds up). A value above maxval is clamped to T; maxval 255
+    and 65535 are exact identities.
+  * Binary (P4-P6) files: the single byte after the last header number ends
+    the header, and everything after it is raster, even bytes that look like
+    whitespace or a '#'. Each P4 row is padded to whole bytes (leftmost pixel
+    in the most significant bit, 1 = black).
+  * Plain (P1-P3) files: P1 bits need no whitespace between them, and output
+    wraps lines so none is longer than 70 characters.
+  * Identify reports BitsPerPixel 24 or 48 for PPM, 8 or 16 for PGM, and 8
+    for PBM (black and white is held as one byte per pixel).
+  * A maxval outside 1..65535, a zero width or height, a malformed header
+    number and a truncated binary raster throw InvalidImageContentException.
+    A truncated plain raster still loads; the pixels never read keep the
+    image's initial value.
+  * Image.Load (non-generic) returns an 8-bit Rgb24 image; use
+    Image.Load<Rgb48> or Image.Load<L16> (or LoadRawPixelBuffer with a
+    16-bit layout) to keep 16-bit samples.
 
 JxlEncoder (CodeBrix.Imaging.Formats.Jxl) — full detail in "JPEG XL (.jxl)"
     bool Lossless                          default false (lossy)
@@ -741,7 +820,9 @@ JxlEncoder (CodeBrix.Imaging.Formats.Jxl) — full detail in "JPEG XL (.jxl)"
     bool CompressMetadataBoxes             default true (Brotli)
     int BrotliEffort                       0..11, default 6
     JxlColorEncodingInfo ColorEncoding     null (default) = sRGB/gray, or the
-                                           image's ICC profile; set
+                                           image's ICC profile; when set it
+                                           wins over the profile (which is
+                                           then not written); set
                                            JxlColorEncodingInfo.LinearSrgb for
                                            libjxl's linear-float convention
                                            (see COLOR, ICC AND HDR)
@@ -792,8 +873,12 @@ MUTATE vs CLONE — the distinction that matters
                               params IImageProcessor[] operations)
 
 `Mutate` returns void and edits the receiver in place. `Clone` returns a NEW
-image (which you must dispose) and leaves the receiver untouched. Use Clone
-when you need thumbnails or variants beside the original:
+image (which you must dispose) and leaves the receiver untouched. A Clone
+given a Configuration builds the result with that configuration's allocator
+and limits in every case, so a CreateSandboxed configuration bounds the clone
+too, and result.GetConfiguration() is the configuration you passed. If the
+operation throws, the partly built clone is released. Use Clone when you need
+thumbnails or variants beside the original:
 
     using var original  = Image.Load("photo.jpg");
     using var thumbnail = original.Clone(x => x.Resize(200, 200));
@@ -1298,9 +1383,19 @@ on any graphics library.
 A buffer made by CodeBrix.Imaging always has tightly packed rows (RowBytes =
 Width * BytesPerPixel, top row first, even when the image is stored in
 several memory blocks), straight alpha (PixelAlphaRepresentation.Unassociated)
-and the image's ICC profile bytes, or null when the image has none (the
-samples are then sRGB). Any pixel type converts to any layout; a type with no
-alpha comes out opaque. The buffer owns its own copy of the pixels.
+and the ICC profile bytes: image.Metadata.IccProfile, or when that is null
+the exported frame's Metadata.IccProfile, or null when neither has one (the
+samples are then sRGB).
+Any pixel type converts to any layout; a type with no alpha comes out opaque.
+The buffer owns its own copy of the pixels. A PNG, JPEG, WebP, TIFF or JPEG
+XL file with an embedded profile, and a view transform's Display P3 output,
+give a buffer that carries the profile.
+
+ToRawPixelBuffer copies the pixels as they are and always labels them
+Unassociated; it never inspects the values to guess. Pixels you know are
+premultiplied (for example view-transform output made with
+AlphaOutput.Premultiplied) must be handed over through a RawPixelBuffer you
+construct with PixelAlphaRepresentation.Associated (see VIEW TRANSFORMS).
 
 The RawPixelLayout member names are Skia's SKColorType names, so the mapping
 is one-to-one:
@@ -1317,8 +1412,16 @@ is one-to-one:
     None (opaque)              Opaque
 
 Multi-byte channels are in the machine's native byte order, as Skia expects.
-Use Rgba8888 unless more than 8 bits per channel must survive (16-bit PNG or
-TIFF, HDR JPEG XL): then Rgba16161616 or RgbaF32.
+Use Rgba8888 unless more than 8 bits per channel must survive (16-bit PNG,
+TIFF or PBM/PGM/PPM, HDR JPEG XL): then Rgba16161616 or RgbaF32.
+LoadRawPixelBuffer decodes at the precision of the layout you ask for: with
+Rgba16161616 it decodes as Rgba64 and with RgbaF32 as RgbaVector, so 16-bit
+and float sources keep every bit (the temporary decoded image then takes 8
+or 16 bytes per pixel for each decoded frame); the 8-bit layouts use the
+format's default decode. ToRawPixelBuffer can only hand on what the image
+holds: the non-generic Image.Load returns an 8-bit image for TIFF, PBM and
+JPEG XL files, so load those with Image.Load<Rgba64> (or
+Image.Load<RgbaVector>) first when the extra precision matters.
 
 Into CodeBrix.GraphicsCore (namespace CodeBrix.GraphicsCore.Skia; the same
 code works with SkiaSharp):
@@ -1354,7 +1457,7 @@ layout/alpha value, and ArgumentException when the array is too short.
 
 PIXEL FORMATS
 =============
-`Image<TPixel>` is generic over 29 pixel structs, all in
+`Image<TPixel>` is generic over the pixel structs below, all in
 CodeBrix.Imaging.PixelFormats and all implementing IPixel<TPixel> (most also
 IPackedVector<TPacked>). This is far more than the Rgba32/Rgb24 pair most code
 uses — pick the narrowest one that carries the data you actually have.
@@ -1467,18 +1570,18 @@ alpha appended.
     Color.ParseHex("FFF");       // opaque white
     Color.ParseHex("#00FF00FF"); // opaque green (RGBA order)
 
-`Color.Parse` first tries the 150 W3C named colours (case-INSENSITIVE) and
+`Color.Parse` first tries the W3C named colours (case-INSENSITIVE) and
 falls back to hex parsing, so both of these work:
 
     Color.Parse("Red");
-    Color.Parse("rebeccapurple");   // any of the 149 names, any casing
+    Color.Parse("rebeccapurple");   // any named colour, any casing
     Color.Parse("#336699");
 
-Color declares 149 named-colour constants (AliceBlue ... YellowGreen,
-including Transparent and RebeccaPurple) — all of them resolvable by
-Color.Parse — plus `Color.Empty` (fully transparent black), which is a
-constant only and is NOT in the name lookup. There are also two ready-made
-palettes:
+Color declares a constant for every W3C named colour (AliceBlue ...
+YellowGreen, including Transparent and RebeccaPurple) — all of them
+resolvable by Color.Parse — plus `Color.Empty` (fully transparent black),
+which is a constant only and is NOT in the name lookup. There are also two
+ready-made palettes:
 
     ReadOnlyMemory<Color> Color.WebSafePalette
     ReadOnlyMemory<Color> Color.WernerPalette
@@ -1847,6 +1950,17 @@ TextRun (mixed formatting inside one string):
                                                Overline
     public ReadOnlySpan<char> Slice(ReadOnlySpan<char> text)
 
+Start and End are grapheme indices, and End is EXCLUSIVE ("ab" with one run
+Start = 0, End = 1 covers only "a"). Graphemes no run covers - before,
+between or after the runs, however few - use TextOptions.Font, as does a run
+whose Font is null. Where runs overlap, the later-starting run wins (for
+equal Start, the later run in the list). Runs that start at or after the end
+of the text are ignored; a run with End <= Start or a negative index throws
+ArgumentOutOfRangeException. Measuring and rendering never change the runs,
+so one TextOptions (with its runs) can be reused for any text.
+GlyphRendererParameters.TextRun is your own run object, or a copy of the same
+type with the same data when layout had to fill in its font or trim it.
+
 GLYPH FALLBACK: if any codepoint is missing from the primary Font, layout
 retries the whole string against each family in
 `TextOptions.FallbackFontFamilies`, in order, at the same size and style,
@@ -2012,6 +2126,14 @@ JxlMetadata:  int BitsPerSample, int ExponentBitsPerSample (non-zero = float),
 JxlFrameMetadata: uint Duration (ticks), string Name, uint Timecode,
               bool IsKeyframe, crop/blend/reference fields (layer details,
               mainly meaningful from DecodeRaw)
+TiffMetadata: ByteOrder, TiffFormatType FormatType (Default | BigTIFF; set
+              when a BigTIFF is read - the encoder always writes classic TIFF)
+TiffFrameMetadata: BitsPerPixel, BitsPerSample, Compression,
+              PhotometricInterpretation, Predictor
+TgaMetadata:  TgaBitsPerPixel BitsPerPixel, byte AlphaChannelBits
+
+ImageMetadata.DeepClone, Image.Clone and CloneAs copy every format-metadata
+value above along with the rest of the metadata.
 
 EXIF
 ----
@@ -2076,13 +2198,27 @@ IccProfile (CodeBrix.Imaging.Metadata.Profiles.Icc):
 
     public IccProfile()
     public IccProfile(byte[] data)
+    public IccProfileHeader Header { get; set; }
+    public IccTagDataEntry[] Entries { get; }
     public bool CheckIsValid()
     public byte[] ToByteArray()
     public IccProfile DeepClone()
     public static IccProfileId CalculateHash(byte[] data)
 
 Also present: IccProfileHeader, IccTagDataEntry and the ICC enum/tag-entry
-families under CodeBrix.Imaging.Metadata.Profiles.Icc.
+families under CodeBrix.Imaging.Metadata.Profiles.Icc. Entries lists one
+entry per tag-table entry, each with its own TagSignature, even when several
+tags share one data element (rTRC/gTRC/bTRC often do). For a profile built
+from bytes, ToByteArray returns those bytes unchanged.
+
+Which codecs carry ICC profiles: the PNG (iCCP), JPEG, WebP, TIFF and JPEG
+XL decoders set ImageMetadata.IccProfile (the TIFF decoder also sets each
+frame's ImageFrameMetadata.IccProfile, and the image gets the first frame's
+profile). The PNG, JPEG, TIFF and JPEG XL encoders write
+ImageMetadata.IccProfile; the WebP encoder does not write one, and BMP, GIF,
+TGA and PBM carry none. Only the JPEG XL codec (see COLOR, ICC AND HDR) and
+CMYK JPEG decoding convert pixels for a profile; everywhere else the profile
+is carried as metadata and the pixels are left as they are.
 
 IPTC
 ----
@@ -2258,7 +2394,10 @@ These are EXPORT methods, not Save methods: they bypass the encoder pipeline,
 do NOT update `Metadata.ExpectedFormat`, and leave the in-memory image
 unchanged. Argument validation throws ArgumentNullException for a null image
 or stream, ArgumentException for a non-writable stream or an undefined
-BmpIndexingMode.
+BmpIndexingMode. Like Save, the file-path methods check the image (and the
+async ones the cancellation token) before they create the file: a disposed
+image throws ObjectDisposedException and an already-canceled token throws
+OperationCanceledException, and an existing file is left untouched.
 
     using var image = Image.Load("scan.jpg");
     await image.ExportAs8bppGrayscaleBmpFormatAsync("scan-8bpp.bmp");
@@ -2366,8 +2505,9 @@ ICC profile or synthesizes one for an enumerated encoding. Srgb output converts
 pixels and drops the profile. LinearSrgb output converts pixels to linear light
 (sRGB primaries, D65, linear transfer) and attaches a synthesized linear-sRGB
 ICC profile (none when IgnoreMetadata is set); use RgbaVector, a Half type or
-a 16-bit type with it, since 8-bit linear samples lose shadow detail. The managed CMS supports RGB/gray matrices, sampled and
-parametric curves, A2B/B2A LUTs, Lab PCS, CMYK and PQ/HLG CICP profiles. CMYK
+a 16-bit type with it, since 8-bit linear samples lose shadow detail. The
+managed CMS supports RGB/gray matrices, sampled and parametric curves,
+A2B/B2A LUTs, Lab PCS, CMYK and PQ/HLG CICP profiles. CMYK
 display pixels default to sRGB; use DecodeRaw for original CMYK including its
 K plane. LUT color conversion applies XYZ scaling at the PCS boundary and
 honors legacy lut16Type Lab encodings and XYZ input matrices. The undefined
@@ -2394,18 +2534,22 @@ JxlEncoder.ColorEncoding takes any enumerated encoding (JxlColorEncodingInfo:
 white point, primaries, transfer function such as 8=linear, 13=sRGB, 16=PQ,
 18=HLG) and works for every pixel type, lossless or lossy; it only describes
 the samples and never converts them. It is read when encoding starts (later
-changes to the object do not affect an encode in progress), it applies to
-Encode/EncodeAsync only (EncodeRaw uses JxlRawImageEncoding.ColorEncoding), and
-an image that carries an ICC profile cannot be combined with it
-(ArgumentException) - remove the profile or leave ColorEncoding null to keep
-the profile's tagging. An image decoded with LinearSrgb carries a linear ICC
-profile, so re-encoding it with the default encoder keeps it correctly tagged.
+changes to the object do not affect an encode in progress), and it applies to
+Encode/EncodeAsync only (EncodeRaw uses JxlRawImageEncoding.ColorEncoding,
+which follows the same rules). An explicit ColorEncoding takes precedence over
+an ICC profile the image carries: the file is tagged with the enumerated
+encoding, the profile is neither checked nor written, and nothing is
+converted (the profile is assumed to describe the same samples); the output
+is the same as for the image without its profile. Leave ColorEncoding null to
+keep the profile's tagging. An image decoded with LinearSrgb carries a linear
+ICC profile, so re-encoding it with the default encoder keeps it correctly
+tagged.
 
 TargetDisplayLuminance defaults to zero, preserving the source HDR range. Set
-it to a display peak in nits (for example, 255) with sRGB or linear-sRGB output to apply PQ
-tone mapping or HLG display adaptation and gamut mapping. Original-color
-output is unaffected by this setting; RgbaVector can retain unclamped HDR
-values.
+it to a display peak in nits (for example, 255) with sRGB or linear-sRGB
+output to apply PQ tone mapping or HLG display adaptation and gamut mapping.
+Original-color output is unaffected by this setting; RgbaVector can retain
+unclamped HDR values.
 
 RAW DECODING (DecodeRaw)
 ------------------------
@@ -2747,15 +2891,47 @@ negative values become 0, values above 65504 (and +infinity) are clamped;
 alpha is clamped to 0..1 (NaN alpha becomes 0).
 
 Output: the result is returned as Image - an Image<Rgba32> for Bits8 or an
-Image<Rgba64> for Bits16 - with STRAIGHT alpha by default
-(ViewTransformOptions.Alpha = AlphaOutput.Premultiplied multiplies the encoded
-colour by alpha). sRGB output uses the piecewise sRGB curve (not a pure 2.2
-power); Display P3 uses P3 primaries with the same curve. The dither is
-computed from pixel coordinates and DitherSeed, so the same input always gives
-the same image, independent of thread count; values within half a step of
-black or white are not dithered. ViewTransformOptions.Configuration supplies
-the allocator and MaxDegreeOfParallelism (rows are processed in parallel with
-SIMD).
+Image<Rgba64> for Bits16 - with STRAIGHT alpha by default. sRGB output uses
+the piecewise sRGB curve (not a pure 2.2 power); Display P3 uses P3 primaries
+with the same curve. The dither is computed from pixel coordinates and
+DitherSeed, so the same input always gives the same image, independent of
+thread count; values within half a step of black or white are not dithered.
+ViewTransformOptions.Configuration supplies the allocator and
+MaxDegreeOfParallelism (rows are processed in parallel with SIMD).
+
+Output colour profile: image.Metadata.IccProfile describes the encoding the
+transform produced. DisplayEncoding.DisplayP3 output carries an ICC v4
+Display P3 profile (D65 white, sRGB curve, described as "Display P3"), so
+ToRawPixelBuffer, Clone and the encoders that embed ICC profiles (PNG, JPEG,
+TIFF, JPEG XL) pass it on. DisplayEncoding.Srgb output carries no profile
+(no profile means sRGB). DisplayEncoding.Other output also carries none - the
+library cannot know what it is - so supply the profile that describes it,
+or it will be read as sRGB. Set ViewTransformOptions.IccProfile (null by
+default): the produced image then carries a copy of that profile instead
+of the automatic one, whatever the output encoding. The profile is
+metadata only; it never changes the pixels. Saving P3 output as JPEG XL
+writes its profile; setting JxlEncoder.ColorEncoding to an enumerated P3
+encoding instead tags the file with that encoding (see COLOR, ICC AND HDR).
+
+Premultiplied output: ViewTransformOptions.Alpha = AlphaOutput.Premultiplied
+multiplies the encoded colour by alpha, but nothing in the image records
+that. Processing, the encoders and ToRawPixelBuffer (which always labels its
+buffer PixelAlphaRepresentation.Unassociated) treat the pixels as straight.
+Use it only to hand pixels to something that wants premultiplied alpha, and
+build the buffer yourself:
+
+    using var img = (Image<Rgba32>)ViewTransform.AgX(film, new AgxOptions
+        { Display = DisplayEncoding.DisplayP3,
+          Alpha = AlphaOutput.Premultiplied });
+    byte[] bytes = new byte[img.Width * img.Height * 4];
+    img.CopyPixelDataTo(bytes);
+    var px = new RawPixelBuffer(bytes, img.Width, img.Height, img.Width * 4,
+        RawPixelLayout.Rgba8888, PixelAlphaRepresentation.Associated,
+        img.Metadata.IccProfile?.ToByteArray());
+    // Skia: SKAlphaType.Premul, SKColorSpace.CreateIcc(px.IccProfile)
+
+(Bits16: Image<Rgba64>, width * 8 bytes per row, RawPixelLayout.Rgba16161616.)
+To save or process the image, keep the default AlphaOutput.Straight.
 
 The AgX stages: Rec.709 to Rec.2020; inset matrix (primaries pulled toward
 white and rotated); per-channel log2 encoding between MinExposure and
@@ -3099,8 +3275,9 @@ CodeBrix.Imaging.Memory
 CodeBrix.Imaging.Advanced
     IRowOperation, IRowOperation<TBuffer>, IRowIntervalOperation,
     IRowIntervalOperation<TBuffer>     the operations ParallelRowIterator runs.
-    ArchitectureInfo                   IsRiscVArchitecture, used to gate SIMD
-                                       paths.
+    ArchitectureInfo                   IsRiscVArchitecture, used internally
+                                       to pick a RISC-V-safe path in the
+                                       JPEG encoder.
 
 CodeBrix.Imaging.Fonts
     IFontCollection, IReadOnlyFontCollection, IReadOnlySystemFontCollection
@@ -3216,8 +3393,10 @@ Beyond these, the library uses the standard BCL exceptions: ArgumentNullExceptio
 for null images/streams/fonts, ArgumentException for a non-writable stream or an
 undefined enum value, ArgumentOutOfRangeException for a bad row index or an
 invalid MaxDegreeOfParallelism, NotSupportedException for an unsupported file
-extension in Save/DetectEncoder and for animated WebP, and
-InvalidOperationException when removing the last remaining frame.
+extension in Save/DetectEncoder and for animated WebP,
+InvalidOperationException when removing the last remaining frame,
+ObjectDisposedException for using or saving a disposed image, and
+OperationCanceledException when a cancellation token is canceled.
 
 Catch `ImageFormatException` to cover every "this file is not usable" case at
 once — both of its subclasses derive from it.
@@ -3350,13 +3529,12 @@ Example 6: Sniff the format before committing to a decode
 
     using var stream = File.OpenRead("unknown-file");
 
-    var format = Image.DetectFormat(stream);
+    var format = Image.DetectFormat(stream);    // position is put back
     if (format is null)
     {
         return;                       // not an image this library understands
     }
 
-    stream.Position = 0;              // DetectFormat consumed the header
     var info = Image.Identify(stream);
     if ((long)info.Width * info.Height > 50_000_000)
     {
@@ -3631,8 +3809,9 @@ PERFORMANCE TIPS
     allocates a second full-size buffer that you must also dispose.
 
  6. USE LoadPixelDataFromBgra INSTEAD OF A MANUAL BYTE SWAP. It reorders
-    channels with AVX2/SSSE3 directly into the destination buffer, avoiding
-    both the scalar loop and the intermediate array.
+    channels with the portable .NET vector shuffle directly into the
+    destination buffer, avoiding both a per-pixel loop and an intermediate
+    array.
 
  7. USE ProcessPixelRows, NOT the [x, y] indexer, for whole-image passes. The
     indexer does bounds checking per access; row spans do not.
@@ -3701,10 +3880,11 @@ COMMON PITFALLS TO AVOID
     Stride is often larger than width * bytesPerPixel because of alignment
     padding; index the source by stride and the destination by width * 4.
 
- 9. DO NOT forget `stream.Position = 0` after DetectFormat/Identify before
-    loading from the same stream. Configuration.ReadOrigin defaults to
+ 9. DO NOT forget `stream.Position = 0` after Identify (or DetectFormatAsync)
+    before loading from the same stream. Configuration.ReadOrigin defaults to
     ReadOrigin.Current, so nothing rewinds the stream for you unless you set
-    ReadOrigin.Begin.
+    ReadOrigin.Begin. (DetectFormat on a seekable stream already puts the
+    position back.)
 
 10. DO NOT forget `using CodeBrix.Imaging.Processing;`. Without it Resize,
     Crop, Grayscale, Mutate and Clone are simply not visible, and the error
@@ -3791,6 +3971,27 @@ COMMON PITFALLS TO AVOID
     ACCESS, "4. HANDING PIXELS TO A GRAPHICS LIBRARY"); it also packs the rows
     and carries the ICC profile.
 
+27. DO NOT expect 16-bit PGM/PPM files written by older builds of this
+    library to read correctly. Those builds stored binary 16-bit samples
+    (maxval above 255) least significant byte first; the Netpbm format, and
+    this library now, use most significant byte first, so such files load
+    with every sample byte-swapped. Nothing in the file shows which order it
+    uses. Re-encode them with the build that wrote them (to 8-bit samples or
+    another format), or swap each byte pair of the raster before loading.
+
+28. DO NOT treat TextRun.End as inclusive. End is exclusive: for "ab", a run
+    with Start = 0, End = 1 covers only "a", and the "b" is laid out in
+    TextOptions.Font. Set End to the grapheme index just past the run.
+
+29. DO NOT expect a 16-bit PNG transparent-colour key (TransparentL16 /
+    TransparentRgb48, in a tRNS chunk) written by older builds of this
+    library to select the same pixels. Those builds stored the key least
+    significant byte first; the PNG specification, other tools, and this
+    library now use most significant byte first. Such a file still loads,
+    but the byte-swapped key makes a different colour (usually none)
+    transparent. Re-save it with the build that wrote it after clearing
+    HasTransparency, or correct the key in PngMetadata and save it again.
+
 ================================================================================
 
 WHAT THIS PACKAGE DOES NOT DO
@@ -3817,18 +4018,23 @@ It is a raster imaging + text-rasterization library. It does NOT provide:
   - Animated WebP. WebP encoding is single-frame only, and decoding an
     animated WebP throws NotSupportedException. Use GIF or JPEG XL for
     animation.
+  - Animated PNG (APNG). An APNG loads as its default image only (its
+    animation chunks are skipped), and the PNG encoder writes one frame.
   - Video decoding, encoding or frame extraction; camera/webcam capture.
   - OCR, barcode reading, face/object detection or any ML inference.
-  - GPU-accelerated processing. Everything is CPU SIMD (AVX2/SSSE3) plus
-    parallel row iteration.
+  - GPU-accelerated processing. Everything runs on the CPU: parallel row
+    iteration plus, in many code paths, the portable .NET vector APIs (SIMD
+    on whatever the runtime accelerates), with scalar fallbacks.
   - Any UI, window, or screen-capture surface.
   - General colour-management operations for arbitrary loaded images. The
     JPEG XL codec and CMYK JPEG decoding have their own managed color
-    conversion; the other codecs carry ICC profile bytes without transforming
-    pixels. CodeBrix.Imaging.ViewTransforms turns scene-linear float renders
-    into display images (see "VIEW TRANSFORMS FOR SCENE-LINEAR RENDERS"); it
-    does not convert loaded images between ICC profiles, and it reads only
-    .cube lookup tables (no .spi1d / .spi3d / .3dl / OCIO configurations).
+    conversion; the other codecs read and write ICC profiles as metadata and
+    never transform pixels (see IMAGE METADATA AND PROFILES, "ICC", for which
+    codecs carry them). CodeBrix.Imaging.ViewTransforms turns scene-linear
+    float renders into display images (see "VIEW TRANSFORMS FOR SCENE-LINEAR
+    RENDERS"); it does not convert loaded images between ICC profiles, and
+    it reads only .cube lookup tables (no .spi1d / .spi3d / .3dl / OCIO
+    configurations).
   - Rich text layout beyond a single TextOptions block — no HTML/RTF, no
     tables, no inline images (TextRun gives per-range font and decoration
     only).
@@ -3852,7 +4058,7 @@ Feature-to-test-file map (all paths under tests/CodeBrix.Imaging.Tests/):
   hue, opacity, gaussian blur/sharpen, box blur, bokeh blur, flip, rotate,
   rotate-flip, pixelate, oil paint, vignette, glow, detect edges, auto-orient,
   histogram equalization, binary threshold, DrawImage compositing, text
-  rendering with MeasureText, and all eight format conversions:
+  rendering with MeasureText, and format conversions:
     Core/ImageManipulationTests.cs
     (the single most comprehensive file — start here)
 
@@ -3865,10 +4071,27 @@ Feature-to-test-file map (all paths under tests/CodeBrix.Imaging.Tests/):
     Core/ConfigurationTests.cs
 
   LoadPixelData in all its shapes and its bounds/validation behaviour:
-    Core/ImageSecurityTests.cs
+    Core/ImageSecurityTests.cs, Core/ImageLoadPixelDataTests.cs
+
+  Save safety (disposed images, canceled tokens) and format detection from
+  a stream position:
+    Core/SaveSafetyTests.cs, Core/ImageDetectFormatTests.cs
+
+  RawPixelBuffer hand-over, including 16-bit and float precision:
+    Core/ImageRawPixelBufferTests.cs, Core/ImageRawPixelBufferPrecisionTests.cs
 
   TIFF decompression hardening (LZW and PackBits overrun cases):
     Core/TiffDecompressionSecurityTests.cs
+
+  TIFF at a stream position other than 0, BigTIFF, metadata cloning:
+    Formats/Tiff/TiffStreamOriginTests.cs,
+    Formats/Tiff/TiffLegacyOriginTests.cs, Formats/Tiff/TiffMetadataTests.cs
+
+  PNG ICC profiles (iCCP), text chunks and 16-bit transparency:
+    Formats/Png/PngDecoderTests.cs, Formats/Png/PngEncoderTests.cs
+
+  PBM/PGM/PPM against byte arrays written from the Netpbm specification:
+    Formats/Pbm/PbmDecoderTests.cs, Formats/Pbm/PbmEncoderTests.cs
 
   Color creation, hex and named parsing, equality, WithAlpha:
     Colors/ColorTests.cs
@@ -3910,6 +4133,14 @@ Feature-to-test-file map (all paths under tests/CodeBrix.Imaging.Tests/):
   Empty glyphs (spaces) and FontCollection.UseLegacyEmptyGlyphLayout:
     Fonts/EmptyGlyphLayoutTests.cs
 
+  TextRun ranges, gaps, overlaps and reuse of one TextOptions:
+    Fonts/TextLayoutTests.cs
+
+  View transforms (AgX, LUT chains, looks, baking, output ICC profile):
+    ViewTransforms/ (ViewTransformTests.cs, AgxColorTransformTests.cs,
+    LutChainTests.cs, LookColorTransformTests.cs,
+    ColorTransformBakerTests.cs, ViewTransformIccProfileTests.cs, ...)
+
   8bpp grayscale BMP export against byte-exact reference files, for both
   indexing modes and all four colour matrices:
     Advanced/Format8bppIndexedTests.cs
@@ -3947,6 +4178,8 @@ Feature-to-test-file map (all paths under tests/CodeBrix.Imaging.Tests/):
     Color targets, ICC and HDR tone mapping: JxlColorTests.cs, JxlHdrTests.cs
     Linear floats (ColorEncoding,
     TargetColor = LinearSrgb):               JxlLinearColorTests.cs
+    ColorEncoding over an ICC profile:
+        JxlEncoderColorEncodingPrecedenceTests.cs
     Raw planes, layers and EncodeRaw:        JxlRawTests.cs, JxlRawEncoderTests.cs
     Decoder resource limits:                 JxlDecodeBudgetTests.cs
     Encoder memory limits:                   JxlEncoderMemoryLimitTests.cs
@@ -3975,8 +4208,9 @@ LOAD / SAVE
     JPEG XL         image.SaveAsJxl("f.jxl", new JxlEncoder { Lossless = true })
                     new JxlEncoder { Quality = 80, Effort = 3 }   (lossy, fast)
     Bytes/base64    image.ToByteArray(PngFormat.Instance) | ToBase64String(...)
-    DetectFormat    Image.DetectFormat(stream)      (reset Position after!)
+    DetectFormat    Image.DetectFormat(stream)      (seekable: position kept)
     Identify        Image.Identify(stream)          -> IImageInfo
+                    (reset Position before loading the same stream)
     DetectEncoder   image.DetectEncoder("out.png")
 
 PIPELINE

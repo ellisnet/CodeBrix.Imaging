@@ -22,6 +22,7 @@ public class TgaMetadata : IDeepCloneable
     private TgaMetadata(TgaMetadata other)
     {
         this.BitsPerPixel = other.BitsPerPixel;
+        this.AlphaChannelBits = other.AlphaChannelBits;
     }
 
     /// <summary>

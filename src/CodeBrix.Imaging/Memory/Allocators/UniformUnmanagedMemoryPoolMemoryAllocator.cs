@@ -139,8 +139,9 @@ internal sealed class UniformUnmanagedMemoryPoolMemoryAllocator : MemoryAllocato
             var mem = this.pool.Rent();
             if (mem.IsValid)
             {
+                // CreateGuardedBuffer already clears the buffer when a clean group is requested; clear only once
                 var buffer = this.pool.CreateGuardedBuffer<T>(mem, (int)totalLengthInElements, options.Has(AllocationOptions.Clean));
-                return MemoryGroup<T>.CreateContiguous(buffer, options.Has(AllocationOptions.Clean));
+                return MemoryGroup<T>.CreateContiguous(buffer, false);
             }
         }
 

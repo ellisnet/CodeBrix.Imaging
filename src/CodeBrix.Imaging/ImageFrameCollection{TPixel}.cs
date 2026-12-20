@@ -287,7 +287,16 @@ public sealed class ImageFrameCollection<TPixel> : ImageFrameCollection, IEnumer
 
         var frame = this[index];
         var clonedFrame = frame.Clone();
-        return new Image<TPixel>(this.parent.GetConfiguration(), this.parent.Metadata.DeepClone(), new[] { clonedFrame });
+        try
+        {
+            return new Image<TPixel>(this.parent.GetConfiguration(), this.parent.Metadata.DeepClone(), new[] { clonedFrame });
+        }
+        catch
+        {
+            // The clone was never handed to an image, so it is still ours to release
+            clonedFrame.Dispose();
+            throw;
+        }
     }
 
     /// <summary>

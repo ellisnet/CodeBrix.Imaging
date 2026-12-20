@@ -64,7 +64,9 @@ public sealed class JxlEncoder : IImageEncoder
     /// pixels such as <see cref="RgbaVector"/> included. libjxl instead treats floating-point input as linear sRGB. To follow that convention,
     /// set this to <see cref="JxlColorEncodingInfo.LinearSrgb"/>: the samples are written unchanged and the file says they are linear. Any other
     /// enumerated encoding (BT.2020, PQ, HLG, ...) works the same way, for any pixel type. Decode such a file with
-    /// <see cref="JxlTargetColor.LinearSrgb"/> to get linear values back. An image that carries an ICC profile cannot be combined with this option.
+    /// <see cref="JxlTargetColor.LinearSrgb"/> to get linear values back. When this is set it takes precedence over an ICC profile the image
+    /// carries: the file is tagged with this encoding, the profile is not written to it, and the samples are not converted (the profile is assumed
+    /// to describe the same samples). Leave this null to write the image's profile instead.
     /// Applies to <see cref="Encode{TPixel}"/> and <see cref="EncodeAsync{TPixel}"/>; <see cref="EncodeRaw"/> uses <see cref="JxlRawImageEncoding.ColorEncoding"/>.
     /// </remarks>
     public JxlColorEncodingInfo ColorEncoding { get; set; }

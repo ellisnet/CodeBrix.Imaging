@@ -37,6 +37,11 @@ public enum PngChunkFilter
     ExcludeTextChunks = 1 << 3,
 
     /// <summary>
+    /// Excludes the iCCP chunk (the embedded ICC color profile) from encoding.
+    /// </summary>
+    ExcludeIccProfileChunk = 1 << 4,
+
+    /// <summary>
     /// All ancillary chunks will be excluded.
     /// </summary>
     ExcludeAll = ~None

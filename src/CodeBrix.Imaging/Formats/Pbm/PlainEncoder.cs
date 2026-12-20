@@ -26,6 +26,9 @@ internal class PlainEncoder
     private const int MaxCharsPerPixelRgb = 4 * 3;
     private const int MaxCharsPerPixelRgbWide = 6 * 3;
 
+    // The Netpbm specification: no line of a plain file should be longer than 70 characters.
+    private const int MaxLineLength = 70;
+
     private static readonly StandardFormat DecimalFormat = StandardFormat.Parse("D");
 
     /// <summary>
@@ -92,14 +95,13 @@ internal class PlainEncoder
                 rowSpan);
 
             var written = 0;
+            var lineStart = 0;
             for (var x = 0; x < width; x++)
             {
-                Utf8Formatter.TryFormat(rowSpan[x].PackedValue, plainSpan.Slice(written), out var bytesWritten, DecimalFormat);
-                written += bytesWritten;
-                plainSpan[written++] = Space;
+                AppendSample(plainSpan, ref written, ref lineStart, rowSpan[x].PackedValue);
             }
 
-            plainSpan[written - 1] = NewLine;
+            plainSpan[written++] = NewLine;
             stream.Write(plainSpan, 0, written);
         }
     }
@@ -125,14 +127,13 @@ internal class PlainEncoder
                 rowSpan);
 
             var written = 0;
+            var lineStart = 0;
             for (var x = 0; x < width; x++)
             {
-                Utf8Formatter.TryFormat(rowSpan[x].PackedValue, plainSpan.Slice(written), out var bytesWritten, DecimalFormat);
-                written += bytesWritten;
-                plainSpan[written++] = Space;
+                AppendSample(plainSpan, ref written, ref lineStart, rowSpan[x].PackedValue);
             }
 
-            plainSpan[written - 1] = NewLine;
+            plainSpan[written++] = NewLine;
             stream.Write(plainSpan, 0, written);
         }
     }
@@ -158,20 +159,15 @@ internal class PlainEncoder
                 rowSpan);
 
             var written = 0;
+            var lineStart = 0;
             for (var x = 0; x < width; x++)
             {
-                Utf8Formatter.TryFormat(rowSpan[x].R, plainSpan.Slice(written), out var bytesWritten, DecimalFormat);
-                written += bytesWritten;
-                plainSpan[written++] = Space;
-                Utf8Formatter.TryFormat(rowSpan[x].G, plainSpan.Slice(written), out bytesWritten, DecimalFormat);
-                written += bytesWritten;
-                plainSpan[written++] = Space;
-                Utf8Formatter.TryFormat(rowSpan[x].B, plainSpan.Slice(written), out bytesWritten, DecimalFormat);
-                written += bytesWritten;
-                plainSpan[written++] = Space;
+                AppendSample(plainSpan, ref written, ref lineStart, rowSpan[x].R);
+                AppendSample(plainSpan, ref written, ref lineStart, rowSpan[x].G);
+                AppendSample(plainSpan, ref written, ref lineStart, rowSpan[x].B);
             }
 
-            plainSpan[written - 1] = NewLine;
+            plainSpan[written++] = NewLine;
             stream.Write(plainSpan, 0, written);
         }
     }
@@ -197,20 +193,15 @@ internal class PlainEncoder
                 rowSpan);
 
             var written = 0;
+            var lineStart = 0;
             for (var x = 0; x < width; x++)
             {
-                Utf8Formatter.TryFormat(rowSpan[x].R, plainSpan.Slice(written), out var bytesWritten, DecimalFormat);
-                written += bytesWritten;
-                plainSpan[written++] = Space;
-                Utf8Formatter.TryFormat(rowSpan[x].G, plainSpan.Slice(written), out bytesWritten, DecimalFormat);
-                written += bytesWritten;
-                plainSpan[written++] = Space;
-                Utf8Formatter.TryFormat(rowSpan[x].B, plainSpan.Slice(written), out bytesWritten, DecimalFormat);
-                written += bytesWritten;
-                plainSpan[written++] = Space;
+                AppendSample(plainSpan, ref written, ref lineStart, rowSpan[x].R);
+                AppendSample(plainSpan, ref written, ref lineStart, rowSpan[x].G);
+                AppendSample(plainSpan, ref written, ref lineStart, rowSpan[x].B);
             }
 
-            plainSpan[written - 1] = NewLine;
+            plainSpan[written++] = NewLine;
             stream.Write(plainSpan, 0, written);
         }
     }
@@ -236,15 +227,54 @@ internal class PlainEncoder
                 rowSpan);
 
             var written = 0;
+            var lineStart = 0;
             for (var x = 0; x < width; x++)
             {
-                var value = (rowSpan[x].PackedValue < 128) ? One : Zero;
-                plainSpan[written++] = value;
-                plainSpan[written++] = Space;
+                AppendBit(plainSpan, ref written, ref lineStart, rowSpan[x].PackedValue < 128 ? One : Zero);
             }
 
-            plainSpan[written - 1] = NewLine;
+            plainSpan[written++] = NewLine;
             stream.Write(plainSpan, 0, written);
         }
+    }
+
+    /// <summary>
+    /// Appends one decimal sample to the row text, preceded by a space, or by a line feed when the sample would
+    /// make the current line longer than <see cref="MaxLineLength"/> characters.
+    /// </summary>
+    private static void AppendSample(Span<byte> text, ref int written, ref int lineStart, int value)
+    {
+        Span<byte> digits = stackalloc byte[5];
+        Utf8Formatter.TryFormat(value, digits, out var length, DecimalFormat);
+        AppendToken(text, ref written, ref lineStart, digits.Slice(0, length));
+    }
+
+    /// <summary>
+    /// Appends one plain PBM bit ('0' or '1') to the row text, wrapping lines like <see cref="AppendSample"/>.
+    /// </summary>
+    private static void AppendBit(Span<byte> text, ref int written, ref int lineStart, byte bit)
+    {
+        Span<byte> token = stackalloc byte[1];
+        token[0] = bit;
+        AppendToken(text, ref written, ref lineStart, token);
+    }
+
+    private static void AppendToken(Span<byte> text, ref int written, ref int lineStart, ReadOnlySpan<byte> token)
+    {
+        if (written > lineStart)
+        {
+            if (written - lineStart + 1 + token.Length > MaxLineLength)
+            {
+                text[written++] = NewLine;
+                lineStart = written;
+            }
+            else
+            {
+                text[written++] = Space;
+            }
+        }
+
+        token.CopyTo(text.Slice(written));
+        written += token.Length;
     }
 }

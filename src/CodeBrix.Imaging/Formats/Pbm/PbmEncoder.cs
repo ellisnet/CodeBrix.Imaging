@@ -27,7 +27,7 @@ namespace CodeBrix.Imaging.Formats.Pbm; //Was previously: namespace SixLabors.Im
 /// </item>
 /// <item>
 /// <term>PPM</term>
-/// <description>Color images, with RGB pixels (in that order), with 0 representing black and 2 representing full color.</description>
+/// <description>Color images, with RGB pixels (in that order), each component scaling from 0 to max_pixel_value, 0 representing no intensity and max_pixel_value full intensity.</description>
 /// </item>
 /// </list>
 /// </para>

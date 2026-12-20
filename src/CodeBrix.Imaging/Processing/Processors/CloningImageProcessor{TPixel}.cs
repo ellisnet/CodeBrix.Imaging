@@ -47,24 +47,32 @@ public abstract class CloningImageProcessor<TPixel> : ICloningImageProcessor<TPi
     Image<TPixel> ICloningImageProcessor<TPixel>.CloneAndExecute()
     {
         var clone = this.CreateTarget();
-        this.CheckFrameCount(this.Source, clone);
-
-        var configuration = this.Configuration;
-        this.BeforeImageApply(clone);
-
-        for (var i = 0; i < this.Source.Frames.Count; i++)
+        try
         {
-            var sourceFrame = this.Source.Frames[i];
-            var clonedFrame = clone.Frames[i];
+            this.CheckFrameCount(this.Source, clone);
 
-            this.BeforeFrameApply(sourceFrame, clonedFrame);
-            this.OnFrameApply(sourceFrame, clonedFrame);
-            this.AfterFrameApply(sourceFrame, clonedFrame);
+            this.BeforeImageApply(clone);
+
+            for (var i = 0; i < this.Source.Frames.Count; i++)
+            {
+                var sourceFrame = this.Source.Frames[i];
+                var clonedFrame = clone.Frames[i];
+
+                this.BeforeFrameApply(sourceFrame, clonedFrame);
+                this.OnFrameApply(sourceFrame, clonedFrame);
+                this.AfterFrameApply(sourceFrame, clonedFrame);
+            }
+
+            this.AfterImageApply(clone);
+
+            return clone;
         }
-
-        this.AfterImageApply(clone);
-
-        return clone;
+        catch
+        {
+            // The caller never receives the target, so it is ours to release.
+            clone.Dispose();
+            throw;
+        }
     }
 
     /// <inheritdoc/>
@@ -159,17 +167,30 @@ public abstract class CloningImageProcessor<TPixel> : ICloningImageProcessor<TPi
 
         // We will always be creating the clone even for mutate because we may need to resize the canvas.
         var destinationFrames = new ImageFrame<TPixel>[source.Frames.Count];
-        for (var i = 0; i < destinationFrames.Length; i++)
+        try
         {
-            destinationFrames[i] = new ImageFrame<TPixel>(
-                this.Configuration,
-                destinationSize.Width,
-                destinationSize.Height,
-                source.Frames[i].Metadata.DeepClone());
-        }
+            for (var i = 0; i < destinationFrames.Length; i++)
+            {
+                destinationFrames[i] = new ImageFrame<TPixel>(
+                    this.Configuration,
+                    destinationSize.Width,
+                    destinationSize.Height,
+                    source.Frames[i].Metadata.DeepClone());
+            }
 
-        // Use the overload to prevent an extra frame being added.
-        return new Image<TPixel>(this.Configuration, source.Metadata.DeepClone(), destinationFrames);
+            // Use the overload to prevent an extra frame being added.
+            return new Image<TPixel>(this.Configuration, source.Metadata.DeepClone(), destinationFrames);
+        }
+        catch
+        {
+            // A later frame (or the image itself) failed to allocate: release the frames already made.
+            foreach (var frame in destinationFrames)
+            {
+                frame?.Dispose();
+            }
+
+            throw;
+        }
     }
 
     private void CheckFrameCount(Image<TPixel> a, Image<TPixel> b)

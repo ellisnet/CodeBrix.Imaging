@@ -91,9 +91,11 @@ internal sealed class IccReader
         foreach (var tag in tagTable)
         {
             IccTagDataEntry entry;
-            if (store.ContainsKey(tag.Offset))
+            if (store.TryGetValue(tag.Offset, out var shared))
             {
-                entry = store[tag.Offset];
+                // Several tags may point at one data element (for example rTRC, gTRC and bTRC sharing a
+                // curve); each gets its own entry with its own tag signature, sharing the data.
+                entry = shared.WithTagSignature(tag.Signature);
             }
             else
             {

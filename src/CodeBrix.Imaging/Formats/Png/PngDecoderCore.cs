@@ -4,7 +4,6 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
-using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
@@ -19,6 +18,7 @@ using CodeBrix.Imaging.IO;
 using CodeBrix.Imaging.Memory;
 using CodeBrix.Imaging.Metadata;
 using CodeBrix.Imaging.Metadata.Profiles.Exif;
+using CodeBrix.Imaging.Metadata.Profiles.Icc;
 using CodeBrix.Imaging.Metadata.Profiles.Xmp;
 using CodeBrix.Imaging.PixelFormats;
 
@@ -29,6 +29,11 @@ namespace CodeBrix.Imaging.Formats.Png; //Was previously: namespace SixLabors.Im
 /// </summary>
 internal sealed class PngDecoderCore : IImageDecoderInternals
 {
+    /// <summary>
+    /// The largest inflated iCCP profile accepted. It matches the upper bound used by <see cref="IccProfile.CheckIsValid"/>.
+    /// </summary>
+    private const int MaxIccProfileBytes = 50_000_000;
+
     /// <summary>
     /// Reusable buffer.
     /// </summary>
@@ -120,6 +125,16 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
     private bool hasImageData;
 
     /// <summary>
+    /// A value indicating whether an iCCP chunk has been seen. Only the first one is read.
+    /// </summary>
+    private bool hasIccProfileChunk;
+
+    /// <summary>
+    /// A value indicating whether a PLTE or IDAT chunk has been seen. An iCCP chunk must come before both.
+    /// </summary>
+    private bool hasPaletteOrImageData;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="PngDecoderCore"/> class.
     /// </summary>
     /// <param name="configuration">The configuration.</param>
@@ -174,6 +189,7 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
                             this.ReadGammaChunk(pngMetadata, chunk.Data.GetSpan());
                             break;
                         case PngChunkType.Data:
+                            this.hasPaletteOrImageData = true;
                             if (image is null)
                             {
                                 this.InitializeImage(metadata, out image);
@@ -183,9 +199,13 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
 
                             break;
                         case PngChunkType.Palette:
+                            this.hasPaletteOrImageData = true;
                             var pal = new byte[chunk.Length];
                             chunk.Data.GetSpan().CopyTo(pal);
                             this.palette = pal;
+                            break;
+                        case PngChunkType.EmbeddedColorProfile:
+                            this.ReadEmbeddedColorProfileChunk(metadata, chunk.Data.GetSpan());
                             break;
                         case PngChunkType.Transparency:
                             var alpha = new byte[chunk.Length];
@@ -282,6 +302,7 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
                             this.ReadGammaChunk(pngMetadata, chunk.Data.GetSpan());
                             break;
                         case PngChunkType.Data:
+                            this.hasPaletteOrImageData = true;
 
                             // Spec says tRNS must be before IDAT so safe to exit.
                             if (this.colorMetadataOnly)
@@ -290,6 +311,23 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
                             }
 
                             this.SkipChunkDataAndCrc(chunk);
+                            break;
+                        case PngChunkType.Palette:
+                            this.hasPaletteOrImageData = true;
+                            if (this.colorMetadataOnly)
+                            {
+                                this.SkipChunkDataAndCrc(chunk);
+                            }
+
+                            break;
+                        case PngChunkType.EmbeddedColorProfile:
+                            if (this.colorMetadataOnly)
+                            {
+                                this.SkipChunkDataAndCrc(chunk);
+                                break;
+                            }
+
+                            this.ReadEmbeddedColorProfileChunk(metadata, chunk.Data.GetSpan());
                             break;
                         case PngChunkType.Transparency:
                             var alpha = new byte[chunk.Length];
@@ -957,9 +995,10 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
             {
                 if (this.header.BitDepth == 16)
                 {
-                    var rc = BinaryPrimitives.ReadUInt16LittleEndian(alpha.Slice(0, 2));
-                    var gc = BinaryPrimitives.ReadUInt16LittleEndian(alpha.Slice(2, 2));
-                    var bc = BinaryPrimitives.ReadUInt16LittleEndian(alpha.Slice(4, 2));
+                    // PNG stores every multi-byte value, including the tRNS samples, most significant byte first.
+                    var rc = BinaryPrimitives.ReadUInt16BigEndian(alpha.Slice(0, 2));
+                    var gc = BinaryPrimitives.ReadUInt16BigEndian(alpha.Slice(2, 2));
+                    var bc = BinaryPrimitives.ReadUInt16BigEndian(alpha.Slice(4, 2));
 
                     pngMetadata.TransparentRgb48 = new Rgb48(rc, gc, bc);
                     pngMetadata.HasTransparency = true;
@@ -979,7 +1018,7 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
             {
                 if (this.header.BitDepth == 16)
                 {
-                    pngMetadata.TransparentL16 = new L16(BinaryPrimitives.ReadUInt16LittleEndian(alpha.Slice(0, 2)));
+                    pngMetadata.TransparentL16 = new L16(BinaryPrimitives.ReadUInt16BigEndian(alpha.Slice(0, 2)));
                 }
                 else
                 {
@@ -1060,6 +1099,12 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
         var zeroIndex = data.IndexOf((byte)0);
         if (zeroIndex < PngConstants.MinTextKeywordLength || zeroIndex > PngConstants.MaxTextKeywordLength)
         {
+            return;
+        }
+
+        if (data.Length < zeroIndex + 2)
+        {
+            // The compression method byte is missing.
             return;
         }
 
@@ -1266,6 +1311,12 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
             return;
         }
 
+        if (data.Length < zeroIndexKeyword + 3)
+        {
+            // The compression flag and compression method bytes are missing.
+            return;
+        }
+
         var compressionFlag = data[zeroIndexKeyword + 1];
         if (!(compressionFlag == 0 || compressionFlag == 1))
         {
@@ -1290,6 +1341,11 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
 
         var translatedKeywordStartIdx = langStartIdx + languageLength + 1;
         var translatedKeywordLength = data.Slice(translatedKeywordStartIdx).IndexOf((byte)0);
+        if (translatedKeywordLength < 0)
+        {
+            return;
+        }
+
         var translatedKeyword = PngConstants.TranslatedEncoding.GetString(data.Slice(translatedKeywordStartIdx, translatedKeywordLength));
 
         var keywordBytes = data.Slice(0, zeroIndexKeyword);
@@ -1329,29 +1385,162 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
     /// <returns>The <see cref="bool"/>.</returns>
     private bool TryUncompressTextData(ReadOnlySpan<byte> compressedData, Encoding encoding, out string value)
     {
-        using (var memoryStream = new MemoryStream(compressedData.ToArray()))
-        using (var bufferedStream = new BufferedReadStream(this.Configuration, memoryStream))
-        using (var inflateStream = new ZlibInflateStream(bufferedStream))
+        // Corrupt deflate data in a text chunk keeps failing the decode with InvalidImageContentException, as before.
+        if (!this.TryInflate(compressedData, Array.MaxLength, skipCorruptData: false, out var inflated, out var length))
         {
-            if (!inflateStream.AllocateNewBytes(compressedData.Length, false))
+            value = null;
+            return false;
+        }
+
+        try
+        {
+            // The whole text is decoded at once, so multi-byte UTF-8 sequences are never split.
+            value = encoding.GetString(inflated.AsSpan(0, length));
+            return true;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(inflated);
+        }
+    }
+
+    /// <summary>
+    /// Reads the iCCP chunk: a profile name, a compression method and the zlib compressed ICC profile.
+    /// The profile is attached to the image metadata as-is; no colour transform is applied to the pixels.
+    /// A chunk that breaks the PNG rules or does not hold a plausible ICC profile is skipped, like other bad ancillary chunks.
+    /// </summary>
+    /// <param name="metadata">The metadata to attach the profile to.</param>
+    /// <param name="data">The chunk data.</param>
+    private void ReadEmbeddedColorProfileChunk(ImageMetadata metadata, ReadOnlySpan<byte> data)
+    {
+        if (this.ignoreMetadata)
+        {
+            return;
+        }
+
+        // Only one iCCP chunk is allowed, and it must come before PLTE and IDAT.
+        if (this.hasIccProfileChunk || this.hasPaletteOrImageData)
+        {
+            return;
+        }
+
+        this.hasIccProfileChunk = true;
+
+        // The profile name follows the keyword rules of the text chunks: 1 to 79 printable Latin-1 bytes.
+        var zeroIndex = data.IndexOf((byte)0);
+        if (zeroIndex < PngConstants.MinTextKeywordLength || zeroIndex > PngConstants.MaxTextKeywordLength)
+        {
+            return;
+        }
+
+        if (!this.TryReadTextKeyword(data.Slice(0, zeroIndex), out _))
+        {
+            return;
+        }
+
+        // Only compression method 0 (zlib datastream with deflate compression) is defined.
+        if (data.Length < zeroIndex + 2 || data[zeroIndex + 1] != 0)
+        {
+            return;
+        }
+
+        if (!this.TryInflate(data.Slice(zeroIndex + 2), MaxIccProfileBytes, skipCorruptData: true, out var inflated, out var length))
+        {
+            return;
+        }
+
+        byte[] profileBytes;
+        try
+        {
+            profileBytes = inflated.AsSpan(0, length).ToArray();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(inflated);
+        }
+
+        var profile = new IccProfile(profileBytes);
+        if (profile.CheckIsValid())
+        {
+            metadata.IccProfile = profile;
+        }
+    }
+
+    /// <summary>
+    /// Inflates zlib compressed ancillary chunk data into a buffer rented from <see cref="ArrayPool{T}.Shared"/>,
+    /// which the caller must return. The buffer grows with the data actually inflated and never beyond <paramref name="maxLength"/>.
+    /// </summary>
+    /// <param name="compressedData">The zlib datastream.</param>
+    /// <param name="maxLength">The largest inflated size accepted; more data than this fails the call.</param>
+    /// <param name="skipCorruptData">True to fail the call on corrupt deflate data; false to let the <see cref="InvalidDataException"/> propagate.</param>
+    /// <param name="inflated">The rented buffer holding the inflated bytes when the call succeeds.</param>
+    /// <param name="length">The number of inflated bytes.</param>
+    /// <returns>True if the data was inflated within the limit; false for a bad zlib header, too much data, or corrupt data when skipped.</returns>
+    private bool TryInflate(ReadOnlySpan<byte> compressedData, int maxLength, bool skipCorruptData, out byte[] inflated, out int length)
+    {
+        inflated = null;
+        length = 0;
+
+        using var memoryStream = new MemoryStream(compressedData.ToArray());
+        using var bufferedStream = new BufferedReadStream(this.Configuration, memoryStream);
+        using var inflateStream = new ZlibInflateStream(bufferedStream);
+        if (!inflateStream.AllocateNewBytes(compressedData.Length, false))
+        {
+            return false;
+        }
+
+        // Start from a guess based on the compressed size and grow by doubling as data arrives.
+        var buffer = ArrayPool<byte>.Shared.Rent((int)Math.Clamp(compressedData.Length * 4L, 256, Math.Min(maxLength, 1 << 20)));
+        var total = 0;
+        try
+        {
+            var deflateStream = inflateStream.CompressedStream;
+            while (true)
             {
-                value = null;
+                if (total == Math.Min(buffer.Length, maxLength))
+                {
+                    if (total == maxLength)
+                    {
+                        // Full at the limit: any further byte means the data is too large.
+                        if (deflateStream.Read(this.buffer, 0, 1) != 0)
+                        {
+                            ArrayPool<byte>.Shared.Return(buffer);
+                            return false;
+                        }
+
+                        break;
+                    }
+
+                    var larger = ArrayPool<byte>.Shared.Rent((int)Math.Min(buffer.Length * 2L, maxLength));
+                    buffer.AsSpan(0, total).CopyTo(larger);
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    buffer = larger;
+                }
+
+                var bytesRead = deflateStream.Read(buffer, total, Math.Min(buffer.Length, maxLength) - total);
+                if (bytesRead == 0)
+                {
+                    break;
+                }
+
+                total += bytesRead;
+            }
+        }
+        catch (Exception ex)
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            if (skipCorruptData && ex is InvalidDataException)
+            {
+                // Corrupt deflate data: skip the chunk rather than fail the whole image.
                 return false;
             }
 
-            var uncompressedBytes = new List<byte>();
-
-            // Note: this uses a buffer which is only 4 bytes long to read the stream, maybe allocating a larger buffer makes sense here.
-            var bytesRead = inflateStream.CompressedStream.Read(this.buffer, 0, this.buffer.Length);
-            while (bytesRead != 0)
-            {
-                uncompressedBytes.AddRange(this.buffer.AsSpan(0, bytesRead).ToArray());
-                bytesRead = inflateStream.CompressedStream.Read(this.buffer, 0, this.buffer.Length);
-            }
-
-            value = encoding.GetString(uncompressedBytes.ToArray());
-            return true;
+            throw;
         }
+
+        inflated = buffer;
+        length = total;
+        return true;
     }
 
     /// <summary>

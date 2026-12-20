@@ -201,8 +201,16 @@ public static partial class ProcessingExtensions
         var operationsRunner
             = configuration.ImageOperationsProvider.CreateImageProcessingContext(configuration, source, false);
 
-        operation(operationsRunner);
-        return operationsRunner.GetResultImage();
+        try
+        {
+            operation(operationsRunner);
+            return operationsRunner.GetResultImage();
+        }
+        catch
+        {
+            operationsRunner.DisposeUnreturnedResult();
+            throw;
+        }
     }
 
     /// <summary>
@@ -244,8 +252,16 @@ public static partial class ProcessingExtensions
         var operationsRunner
             = configuration.ImageOperationsProvider.CreateImageProcessingContext(configuration, source, false);
 
-        operationsRunner.ApplyProcessors(operations);
-        return operationsRunner.GetResultImage();
+        try
+        {
+            operationsRunner.ApplyProcessors(operations);
+            return operationsRunner.GetResultImage();
+        }
+        catch
+        {
+            operationsRunner.DisposeUnreturnedResult();
+            throw;
+        }
     }
 
     /// <summary>
@@ -290,8 +306,17 @@ public static partial class ProcessingExtensions
             var operationsRunner =
                 this.configuration.ImageOperationsProvider.CreateImageProcessingContext(this.configuration, image, this.mutate);
 
-            this.operation(operationsRunner);
-            this.ResultImage = operationsRunner.GetResultImage();
+            try
+            {
+                this.operation(operationsRunner);
+                this.ResultImage = operationsRunner.GetResultImage();
+            }
+            catch
+            {
+                // A no-op for Mutate: there the destination is the caller's image.
+                operationsRunner.DisposeUnreturnedResult();
+                throw;
+            }
         }
     }
 }

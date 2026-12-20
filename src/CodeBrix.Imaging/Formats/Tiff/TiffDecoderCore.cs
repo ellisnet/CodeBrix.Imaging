@@ -5,10 +5,12 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using CodeBrix.Imaging.Formats.Tiff.Compression;
 using CodeBrix.Imaging.Formats.Tiff.Constants;
 using CodeBrix.Imaging.Formats.Tiff.PhotometricInterpretation;
+using CodeBrix.Imaging.Formats.Tiff.Utils;
 using CodeBrix.Imaging.IO;
 using CodeBrix.Imaging.Memory;
 using CodeBrix.Imaging.Metadata;
@@ -156,6 +158,83 @@ internal class TiffDecoderCore : IImageDecoderInternals
     /// <inheritdoc/>
     public Image<TPixel> Decode<TPixel>(BufferedReadStream stream, CancellationToken cancellationToken)
         where TPixel : unmanaged, IPixel<TPixel>
+        => this.ReadAtOrigin(stream, (s, relative) => this.DecodeCore<TPixel>(s, cancellationToken, relative));
+
+    /// <inheritdoc/>
+    public IImageInfo Identify(BufferedReadStream stream, CancellationToken cancellationToken)
+        => this.ReadAtOrigin(stream, this.IdentifyCore);
+
+    /// <summary>
+    /// Runs a decode or identify for a TIFF whose header starts at the current stream position.
+    /// </summary>
+    /// <remarks>
+    /// TIFF offsets count from the first byte of the TIFF header. At stream position zero the stream is read as it
+    /// is. At a non-zero position the TIFF is first read through a window whose position zero is the header, so every
+    /// offset lands correctly (the files the encoder writes at a non-zero position use such header-relative offsets).
+    /// Earlier versions read and wrote offsets counted from the start of the stream instead, so if the header-relative
+    /// read fails, it is retried once from the same position with that earlier absolute interpretation, which keeps
+    /// such legacy files readable. If the retry fails too, the error of the header-relative read is thrown. The retry
+    /// happens only after a failure (sample values are never inspected), so it costs nothing for files that read
+    /// correctly; a failing file at a non-zero position is parsed twice.
+    /// </remarks>
+    /// <typeparam name="T">The result type.</typeparam>
+    /// <param name="stream">The stream, positioned at the TIFF header.</param>
+    /// <param name="read">Reads the TIFF from a stream; the flag is true for the header-relative read through a window.</param>
+    /// <returns>The result of the first read that succeeds.</returns>
+    private T ReadAtOrigin<T>(BufferedReadStream stream, Func<BufferedReadStream, bool, T> read)
+    {
+        var origin = stream.Position;
+        if (origin == 0)
+        {
+            return read(stream, false);
+        }
+
+        ExceptionDispatchInfo relativeFailure;
+        try
+        {
+            using var window = new TiffStreamWindow(stream, origin);
+            using var windowStream = new BufferedReadStream(this.Configuration, window);
+            return read(windowStream, true);
+        }
+        catch (Exception ex) when (IsRetryableReadFailure(ex))
+        {
+            // Anything the failed read allocated has been released by the read itself (frames, strip buffers) and
+            // by disposing the window stream above.
+            relativeFailure = ExceptionDispatchInfo.Capture(ex);
+        }
+
+        try
+        {
+            stream.Position = origin;
+            return read(stream, false);
+        }
+        catch (Exception ex) when (IsRetryableReadFailure(ex))
+        {
+            relativeFailure.Throw();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether a failed TIFF read may be retried with the legacy offset interpretation.
+    /// Cancellation and out-of-memory conditions are never retried.
+    /// </summary>
+    /// <param name="exception">The exception the read threw.</param>
+    /// <returns><see langword="true"/> when the read may be retried.</returns>
+    private static bool IsRetryableReadFailure(Exception exception)
+        => exception is not (OperationCanceledException or OutOfMemoryException);
+
+    /// <summary>
+    /// Decodes the image from a stream whose position zero is the first byte of the TIFF header.
+    /// </summary>
+    /// <typeparam name="TPixel">The pixel format.</typeparam>
+    /// <param name="stream">The stream, positioned at the TIFF header.</param>
+    /// <param name="cancellationToken">The token to monitor cancellation.</param>
+    /// <param name="requireDirectory">Whether a TIFF without any image file directory is reported as an
+    /// <see cref="ImageFormatException"/> (used for the header-relative read at a non-zero stream position).</param>
+    /// <returns>The decoded image.</returns>
+    private Image<TPixel> DecodeCore<TPixel>(BufferedReadStream stream, CancellationToken cancellationToken, bool requireDirectory)
+        where TPixel : unmanaged, IPixel<TPixel>
     {
         var frames = new List<ImageFrame<TPixel>>();
         try
@@ -163,7 +242,7 @@ internal class TiffDecoderCore : IImageDecoderInternals
             this.inputStream = stream;
             var reader = new DirectoryReader(stream, this.Configuration.MemoryAllocator);
 
-            var directories = reader.Read();
+            var directories = ReadDirectories(reader, requireDirectory);
             this.byteOrder = reader.ByteOrder;
             this.isBigTiff = reader.IsBigTiff;
 
@@ -205,17 +284,23 @@ internal class TiffDecoderCore : IImageDecoderInternals
         }
     }
 
-    /// <inheritdoc/>
-    public IImageInfo Identify(BufferedReadStream stream, CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads the image information from a stream whose position zero is the first byte of the TIFF header.
+    /// </summary>
+    /// <param name="stream">The stream, positioned at the TIFF header.</param>
+    /// <param name="requireDirectory">Whether a TIFF without any image file directory is reported as an
+    /// <see cref="ImageFormatException"/> (used for the header-relative read at a non-zero stream position).</param>
+    /// <returns>The image information.</returns>
+    private IImageInfo IdentifyCore(BufferedReadStream stream, bool requireDirectory)
     {
         this.inputStream = stream;
         var reader = new DirectoryReader(stream, this.Configuration.MemoryAllocator);
-        var directories = reader.Read();
+        var directories = ReadDirectories(reader, requireDirectory);
 
         var rootFrameExifProfile = directories.First();
         var rootMetadata = TiffFrameMetadata.Parse(rootFrameExifProfile);
 
-        var metadata = TiffDecoderMetadataCreator.Create(reader.ByteOrder, reader.IsBigTiff, rootFrameExifProfile);
+        var metadata = TiffDecoderMetadataCreator.CreateForIdentify(reader.ByteOrder, reader.IsBigTiff, rootFrameExifProfile, this.ignoreMetadata);
         var width = GetImageWidth(rootFrameExifProfile);
         var height = GetImageHeight(rootFrameExifProfile);
 
@@ -225,6 +310,23 @@ internal class TiffDecoderCore : IImageDecoderInternals
             height, 
             metadata,
             TiffFormat.Instance);
+    }
+
+    /// <summary>
+    /// Reads the image file directories.
+    /// </summary>
+    /// <param name="reader">The directory reader.</param>
+    /// <param name="requireDirectory">Whether to throw an <see cref="ImageFormatException"/> when there is none.</param>
+    /// <returns>The directories.</returns>
+    private static IEnumerable<ExifProfile> ReadDirectories(DirectoryReader reader, bool requireDirectory)
+    {
+        var directories = reader.Read();
+        if (requireDirectory && !directories.Any())
+        {
+            TiffThrowHelper.ThrowImageFormatException("The TIFF image does not contain an image file directory within the stream.");
+        }
+
+        return directories;
     }
 
     /// <summary>
@@ -251,7 +353,29 @@ internal class TiffDecoderCore : IImageDecoderInternals
         var width = GetImageWidth(tags);
         var height = GetImageHeight(tags);
         var frame = new ImageFrame<TPixel>(this.Configuration, width, height, imageFrameMetaData);
+        try
+        {
+            this.DecodeStrips(tags, frame, cancellationToken);
+            return frame;
+        }
+        catch
+        {
+            // The caller only takes ownership of a frame that is returned.
+            frame.Dispose();
+            throw;
+        }
+    }
 
+    /// <summary>
+    /// Decodes the strips of an IFD into its frame.
+    /// </summary>
+    /// <typeparam name="TPixel">The pixel format.</typeparam>
+    /// <param name="tags">The IFD tags.</param>
+    /// <param name="frame">The frame to decode into.</param>
+    /// <param name="cancellationToken">The token to monitor cancellation.</param>
+    private void DecodeStrips<TPixel>(ExifProfile tags, ImageFrame<TPixel> frame, CancellationToken cancellationToken)
+        where TPixel : unmanaged, IPixel<TPixel>
+    {
         var rowsPerStrip = tags.GetValue(ExifTag.RowsPerStrip) != null ? (int)tags.GetValue(ExifTag.RowsPerStrip).Value : TiffConstants.RowsPerStripInfinity;
 
         var stripOffsetsArray = (Array)tags.GetValueInternal(ExifTag.StripOffsets).GetValue();
@@ -278,8 +402,6 @@ internal class TiffDecoderCore : IImageDecoderInternals
                 stripByteCounts,
                 cancellationToken);
         }
-
-        return frame;
     }
 
     private IMemoryOwner<ulong> ConvertNumbers(Array array, out Span<ulong> span)
@@ -411,7 +533,8 @@ internal class TiffDecoderCore : IImageDecoderInternals
                         stripOffsets[stripIndex],
                         stripByteCounts[stripIndex],
                         stripHeight,
-                        stripBuffers[planeIndex].GetSpan());
+                        stripBuffers[planeIndex].GetSpan(),
+                        cancellationToken);
 
                     stripIndex += stripsPerPlane;
                 }
@@ -499,7 +622,8 @@ internal class TiffDecoderCore : IImageDecoderInternals
                 stripOffsets[stripIndex],
                 stripByteCounts[stripIndex],
                 stripHeight,
-                stripBufferSpan);
+                stripBufferSpan,
+                cancellationToken);
 
             colorDecoder.Decode(stripBufferSpan, pixels, 0, top, frame.Width, stripHeight);
         }

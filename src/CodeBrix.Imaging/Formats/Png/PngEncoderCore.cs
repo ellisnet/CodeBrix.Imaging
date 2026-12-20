@@ -28,6 +28,11 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
     private const int MaxBlockSize = 65535;
 
     /// <summary>
+    /// The profile name written in the iCCP chunk.
+    /// </summary>
+    private const string IccProfileName = "ICC Profile";
+
+    /// <summary>
     /// Used the manage memory allocations.
     /// </summary>
     private readonly MemoryAllocator memoryAllocator;
@@ -121,32 +126,42 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
         var pngMetadata = metadata.GetFormatMetadata(PngFormat.Instance);
         PngEncoderOptionsHelpers.AdjustOptions<TPixel>(this.options, pngMetadata, out this.use16Bit, out this.bytesPerPixel);
         Image<TPixel> clonedImage = null;
+        IndexedImageFrame<TPixel> quantized = null;
         var clearTransparency = this.options.TransparentColorMode == PngTransparentColorMode.Clear;
-        if (clearTransparency)
+
+        // The clone and the quantized frame are owned from the moment they exist, so a failure anywhere
+        // below (quantizing, or a stream that cannot be written) still releases their buffers.
+        try
         {
-            clonedImage = image.Clone();
-            ClearTransparentPixels(clonedImage);
+            if (clearTransparency)
+            {
+                clonedImage = image.Clone();
+                this.ClearTransparentPixels(clonedImage);
+            }
+
+            quantized = this.CreateQuantizedImage(image, clonedImage);
+
+            stream.Write(PngConstants.HeaderBytes);
+
+            this.WriteHeaderChunk(stream);
+            this.WriteEmbeddedColorProfileChunk(stream, metadata);
+            this.WriteGammaChunk(stream);
+            this.WritePaletteChunk(stream, quantized);
+            this.WriteTransparencyChunk(stream, pngMetadata);
+            this.WritePhysicalChunk(stream, metadata);
+            this.WriteExifChunk(stream, metadata);
+            this.WriteXmpChunk(stream, metadata);
+            this.WriteTextChunks(stream, pngMetadata);
+            this.WriteDataChunks(clearTransparency ? clonedImage : image, quantized, stream);
+            this.WriteEndChunk(stream);
+
+            stream.Flush();
         }
-
-        var quantized = this.CreateQuantizedImage(image, clonedImage);
-
-        stream.Write(PngConstants.HeaderBytes);
-
-        this.WriteHeaderChunk(stream);
-        this.WriteGammaChunk(stream);
-        this.WritePaletteChunk(stream, quantized);
-        this.WriteTransparencyChunk(stream, pngMetadata);
-        this.WritePhysicalChunk(stream, metadata);
-        this.WriteExifChunk(stream, metadata);
-        this.WriteXmpChunk(stream, metadata);
-        this.WriteTextChunks(stream, pngMetadata);
-        this.WriteDataChunks(clearTransparency ? clonedImage : image, quantized, stream);
-        this.WriteEndChunk(stream);
-
-        stream.Flush();
-
-        quantized?.Dispose();
-        clonedImage?.Dispose();
+        finally
+        {
+            quantized?.Dispose();
+            clonedImage?.Dispose();
+        }
     }
 
     /// <inheritdoc />
@@ -160,11 +175,20 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
 
     /// <summary>
     /// Convert transparent pixels, to transparent black pixels, which can yield to better compression in some cases.
+    /// A pixel counts as fully transparent when its alpha is zero at the precision that will be written:
+    /// 16 bits per sample for 16-bit output (so an alpha of 1 in 65535 survives), 8 bits otherwise.
     /// </summary>
     /// <typeparam name="TPixel">The type of the pixel.</typeparam>
     /// <param name="image">The cloned image where the transparent pixels will be changed.</param>
-    private static void ClearTransparentPixels<TPixel>(Image<TPixel> image)
-        where TPixel : unmanaged, IPixel<TPixel> =>
+    private void ClearTransparentPixels<TPixel>(Image<TPixel> image)
+        where TPixel : unmanaged, IPixel<TPixel>
+    {
+        if (this.use16Bit)
+        {
+            this.ClearTransparentPixels16Bit(image);
+            return;
+        }
+
         image.ProcessPixelRows(accessor =>
         {
             Rgba32 rgba32 = default;
@@ -183,6 +207,54 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
                 }
             }
         });
+    }
+
+    /// <summary>
+    /// Clears the pixels whose 16-bit alpha is zero, using the same bulk conversion the 16-bit scanlines are written from.
+    /// </summary>
+    /// <typeparam name="TPixel">The type of the pixel.</typeparam>
+    /// <param name="image">The cloned image where the transparent pixels will be changed.</param>
+    private void ClearTransparentPixels16Bit<TPixel>(Image<TPixel> image)
+        where TPixel : unmanaged, IPixel<TPixel>
+    {
+        using var rowBuffer = this.memoryAllocator.Allocate<Rgba64>(image.Width);
+        image.ProcessPixelRows(accessor =>
+        {
+            var rgba64 = rowBuffer.GetSpan().Slice(0, accessor.Width);
+            Rgba32 transparent = Color.Transparent;
+            for (var y = 0; y < accessor.Height; y++)
+            {
+                var span = accessor.GetRowSpan(y);
+                PixelOperations<TPixel>.Instance.ToRgba64(this.configuration, span, rgba64);
+                for (var x = 0; x < rgba64.Length; x++)
+                {
+                    if (rgba64[x].A == 0)
+                    {
+                        span[x].FromRgba32(transparent);
+                    }
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// Writes 16-bit samples to a scanline in PNG (most significant byte first) order.
+    /// </summary>
+    /// <param name="samples">The samples, in native byte order.</param>
+    /// <param name="scanline">The scanline bytes; at least twice as long as <paramref name="samples"/>.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteBigEndianSamples(ReadOnlySpan<ushort> samples, Span<byte> scanline)
+    {
+        var destination = MemoryMarshal.Cast<byte, ushort>(scanline.Slice(0, samples.Length * 2));
+        if (BitConverter.IsLittleEndian)
+        {
+            BinaryPrimitives.ReverseEndianness(samples, destination);
+        }
+        else
+        {
+            samples.CopyTo(destination);
+        }
+    }
 
     /// <summary>
     /// Creates the quantized image and sets calculates and sets the bit depth.
@@ -224,18 +296,17 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
             if (this.use16Bit)
             {
                 // 16 bit grayscale
-                using (var luminanceBuffer = this.memoryAllocator.Allocate<L16>(rowSpan.Length))
+                if (typeof(TPixel) == typeof(L16))
                 {
-                    var luminanceSpan = luminanceBuffer.GetSpan();
-                    ref var luminanceRef = ref MemoryMarshal.GetReference(luminanceSpan);
+                    // The source row already holds the output samples; only the byte order differs.
+                    WriteBigEndianSamples(MemoryMarshal.Cast<TPixel, ushort>(rowSpan), rawScanlineSpan);
+                }
+                else
+                {
+                    using var luminanceBuffer = this.memoryAllocator.Allocate<L16>(rowSpan.Length);
+                    var luminanceSpan = luminanceBuffer.GetSpan().Slice(0, rowSpan.Length);
                     PixelOperations<TPixel>.Instance.ToL16(this.configuration, rowSpan, luminanceSpan);
-
-                    // Can't map directly to byte array as it's big-endian.
-                    for (int x = 0, o = 0; x < luminanceSpan.Length; x++, o += 2)
-                    {
-                        var luminance = Unsafe.Add(ref luminanceRef, x);
-                        BinaryPrimitives.WriteUInt16BigEndian(rawScanlineSpan.Slice(o, 2), luminance.PackedValue);
-                    }
+                    WriteBigEndianSamples(MemoryMarshal.Cast<L16, ushort>(luminanceSpan), rawScanlineSpan);
                 }
             }
             else
@@ -271,17 +342,17 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
             if (this.use16Bit)
             {
                 // 16 bit grayscale + alpha
-                using var laBuffer = this.memoryAllocator.Allocate<La32>(rowSpan.Length);
-                var laSpan = laBuffer.GetSpan();
-                ref var laRef = ref MemoryMarshal.GetReference(laSpan);
-                PixelOperations<TPixel>.Instance.ToLa32(this.configuration, rowSpan, laSpan);
-
-                // Can't map directly to byte array as it's big endian.
-                for (int x = 0, o = 0; x < laSpan.Length; x++, o += 4)
+                if (typeof(TPixel) == typeof(La32))
                 {
-                    var la = Unsafe.Add(ref laRef, x);
-                    BinaryPrimitives.WriteUInt16BigEndian(rawScanlineSpan.Slice(o, 2), la.L);
-                    BinaryPrimitives.WriteUInt16BigEndian(rawScanlineSpan.Slice(o + 2, 2), la.A);
+                    // The source row already holds the output samples (L, A); only the byte order differs.
+                    WriteBigEndianSamples(MemoryMarshal.Cast<TPixel, ushort>(rowSpan), rawScanlineSpan);
+                }
+                else
+                {
+                    using var laBuffer = this.memoryAllocator.Allocate<La32>(rowSpan.Length);
+                    var laSpan = laBuffer.GetSpan().Slice(0, rowSpan.Length);
+                    PixelOperations<TPixel>.Instance.ToLa32(this.configuration, rowSpan, laSpan);
+                    WriteBigEndianSamples(MemoryMarshal.Cast<La32, ushort>(laSpan), rawScanlineSpan);
                 }
             }
             else
@@ -333,21 +404,17 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
             case 8:
             {
                 // 16 bit Rgba
-                using (var rgbaBuffer = this.memoryAllocator.Allocate<Rgba64>(rowSpan.Length))
+                if (typeof(TPixel) == typeof(Rgba64))
                 {
-                    var rgbaSpan = rgbaBuffer.GetSpan();
-                    ref var rgbaRef = ref MemoryMarshal.GetReference(rgbaSpan);
+                    // The source row already holds the output samples (R, G, B, A); only the byte order differs.
+                    WriteBigEndianSamples(MemoryMarshal.Cast<TPixel, ushort>(rowSpan), rawScanlineSpan);
+                }
+                else
+                {
+                    using var rgbaBuffer = this.memoryAllocator.Allocate<Rgba64>(rowSpan.Length);
+                    var rgbaSpan = rgbaBuffer.GetSpan().Slice(0, rowSpan.Length);
                     PixelOperations<TPixel>.Instance.ToRgba64(this.configuration, rowSpan, rgbaSpan);
-
-                    // Can't map directly to byte array as it's big endian.
-                    for (int x = 0, o = 0; x < rowSpan.Length; x++, o += 8)
-                    {
-                        var rgba = Unsafe.Add(ref rgbaRef, x);
-                        BinaryPrimitives.WriteUInt16BigEndian(rawScanlineSpan.Slice(o, 2), rgba.R);
-                        BinaryPrimitives.WriteUInt16BigEndian(rawScanlineSpan.Slice(o + 2, 2), rgba.G);
-                        BinaryPrimitives.WriteUInt16BigEndian(rawScanlineSpan.Slice(o + 4, 2), rgba.B);
-                        BinaryPrimitives.WriteUInt16BigEndian(rawScanlineSpan.Slice(o + 6, 2), rgba.A);
-                    }
+                    WriteBigEndianSamples(MemoryMarshal.Cast<Rgba64, ushort>(rgbaSpan), rawScanlineSpan);
                 }
 
                 break;
@@ -356,20 +423,17 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
             default:
             {
                 // 16 bit Rgb
-                using (var rgbBuffer = this.memoryAllocator.Allocate<Rgb48>(rowSpan.Length))
+                if (typeof(TPixel) == typeof(Rgb48))
                 {
-                    var rgbSpan = rgbBuffer.GetSpan();
-                    ref var rgbRef = ref MemoryMarshal.GetReference(rgbSpan);
+                    // The source row already holds the output samples (R, G, B); only the byte order differs.
+                    WriteBigEndianSamples(MemoryMarshal.Cast<TPixel, ushort>(rowSpan), rawScanlineSpan);
+                }
+                else
+                {
+                    using var rgbBuffer = this.memoryAllocator.Allocate<Rgb48>(rowSpan.Length);
+                    var rgbSpan = rgbBuffer.GetSpan().Slice(0, rowSpan.Length);
                     PixelOperations<TPixel>.Instance.ToRgb48(this.configuration, rowSpan, rgbSpan);
-
-                    // Can't map directly to byte array as it's big endian.
-                    for (int x = 0, o = 0; x < rowSpan.Length; x++, o += 6)
-                    {
-                        var rgb = Unsafe.Add(ref rgbRef, x);
-                        BinaryPrimitives.WriteUInt16BigEndian(rawScanlineSpan.Slice(o, 2), rgb.R);
-                        BinaryPrimitives.WriteUInt16BigEndian(rawScanlineSpan.Slice(o + 2, 2), rgb.G);
-                        BinaryPrimitives.WriteUInt16BigEndian(rawScanlineSpan.Slice(o + 4, 2), rgb.B);
-                    }
+                    WriteBigEndianSamples(MemoryMarshal.Cast<Rgb48, ushort>(rgbSpan), rawScanlineSpan);
                 }
 
                 break;
@@ -736,8 +800,9 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
                     ? this.GetCompressedTextBytes(PngConstants.TranslatedEncoding.GetBytes(textData.Value))
                     : PngConstants.TranslatedEncoding.GetBytes(textData.Value);
 
-                var translatedKeyword = PngConstants.TranslatedEncoding.GetBytes(textData.TranslatedKeyword);
-                var languageTag = PngConstants.LanguageEncoding.GetBytes(textData.LanguageTag);
+                // The language tag and translated keyword are optional: a missing one is written as empty.
+                var translatedKeyword = PngConstants.TranslatedEncoding.GetBytes(textData.TranslatedKeyword ?? string.Empty);
+                var languageTag = PngConstants.LanguageEncoding.GetBytes(textData.LanguageTag ?? string.Empty);
 
                 var payloadLength = keywordBytes.Length + textBytes.Length + translatedKeyword.Length + languageTag.Length + 5;
                 using (var owner = this.memoryAllocator.Allocate<byte>(payloadLength))
@@ -783,7 +848,7 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
                         outputBytes[bytesWritten++] = 0;
                         outputBytes[bytesWritten++] = 0;
                         compressedData.CopyTo(outputBytes.Slice(bytesWritten));
-                        this.WriteChunk(stream, PngChunkType.CompressedText, outputBytes.ToArray());
+                        this.WriteChunk(stream, PngChunkType.CompressedText, outputBytes);
                     }
                 }
                 else
@@ -798,7 +863,7 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
                         outputBytes[bytesWritten++] = 0;
                         PngConstants.Encoding.GetBytes(textData.Value)
                             .CopyTo(outputBytes.Slice(bytesWritten));
-                        this.WriteChunk(stream, PngChunkType.Text, outputBytes.ToArray());
+                        this.WriteChunk(stream, PngChunkType.Text, outputBytes);
                     }
                 }
             }
@@ -821,6 +886,38 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
 
             return memoryStream.ToArray();
         }
+    }
+
+    /// <summary>
+    /// Writes the iCCP chunk holding the image's ICC profile, if it has one.
+    /// Must be written before the PLTE and IDAT chunks. No sRGB chunk is written, so the two never conflict.
+    /// </summary>
+    /// <param name="stream">The <see cref="Stream"/> containing image data.</param>
+    /// <param name="meta">The image metadata.</param>
+    private void WriteEmbeddedColorProfileChunk(Stream stream, ImageMetadata meta)
+    {
+        if (((this.options.ChunkFilter ?? PngChunkFilter.None) & PngChunkFilter.ExcludeIccProfileChunk) == PngChunkFilter.ExcludeIccProfileChunk)
+        {
+            return;
+        }
+
+        var profileBytes = meta.IccProfile?.ToByteArray();
+        if (profileBytes is null || profileBytes.Length == 0)
+        {
+            return;
+        }
+
+        // Profile name, null separator, compression method 0 (zlib), then the zlib datastream.
+        var compressedProfile = this.GetCompressedTextBytes(profileBytes);
+        var nameLength = IccProfileName.Length;
+        var payloadLength = nameLength + 2 + compressedProfile.Length;
+        using var owner = this.memoryAllocator.Allocate<byte>(payloadLength);
+        var payload = owner.GetSpan().Slice(0, payloadLength);
+        PngConstants.Encoding.GetBytes(IccProfileName, payload);
+        payload[nameLength] = 0;
+        payload[nameLength + 1] = 0;
+        compressedProfile.CopyTo(payload.Slice(nameLength + 2));
+        this.WriteChunk(stream, PngChunkType.EmbeddedColorProfile, payload);
     }
 
     /// <summary>
@@ -865,9 +962,10 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
             if (pngMetadata.TransparentRgb48.HasValue && this.use16Bit)
             {
                 var rgb = pngMetadata.TransparentRgb48.Value;
-                BinaryPrimitives.WriteUInt16LittleEndian(alpha, rgb.R);
-                BinaryPrimitives.WriteUInt16LittleEndian(alpha.Slice(2, 2), rgb.G);
-                BinaryPrimitives.WriteUInt16LittleEndian(alpha.Slice(4, 2), rgb.B);
+                // PNG stores every multi-byte value, including the tRNS samples, most significant byte first.
+                BinaryPrimitives.WriteUInt16BigEndian(alpha, rgb.R);
+                BinaryPrimitives.WriteUInt16BigEndian(alpha.Slice(2, 2), rgb.G);
+                BinaryPrimitives.WriteUInt16BigEndian(alpha.Slice(4, 2), rgb.B);
 
                 this.WriteChunk(stream, PngChunkType.Transparency, this.chunkDataBuffer, 0, 6);
             }
@@ -885,7 +983,7 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
         {
             if (pngMetadata.TransparentL16.HasValue && this.use16Bit)
             {
-                BinaryPrimitives.WriteUInt16LittleEndian(alpha, pngMetadata.TransparentL16.Value.PackedValue);
+                BinaryPrimitives.WriteUInt16BigEndian(alpha, pngMetadata.TransparentL16.Value.PackedValue);
                 this.WriteChunk(stream, PngChunkType.Transparency, this.chunkDataBuffer, 0, 2);
             }
             else if (pngMetadata.TransparentL8.HasValue)
@@ -907,33 +1005,35 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
     private void WriteDataChunks<TPixel>(Image<TPixel> pixels, IndexedImageFrame<TPixel> quantized, Stream stream)
         where TPixel : unmanaged, IPixel<TPixel>
     {
-        byte[] buffer;
-        int bufferLength;
-
-        using (var memoryStream = new MemoryStream())
+        using var memoryStream = new MemoryStream();
+        using (var deflateStream = new ZlibDeflateStream(this.memoryAllocator, memoryStream, this.options.CompressionLevel))
         {
-            using (var deflateStream = new ZlibDeflateStream(this.memoryAllocator, memoryStream, this.options.CompressionLevel))
+            if (this.options.InterlaceMethod == PngInterlaceMode.Adam7)
             {
-                if (this.options.InterlaceMethod == PngInterlaceMode.Adam7)
+                if (quantized != null)
                 {
-                    if (quantized != null)
-                    {
-                        this.EncodeAdam7IndexedPixels(quantized, deflateStream);
-                    }
-                    else
-                    {
-                        this.EncodeAdam7Pixels(pixels, deflateStream);
-                    }
+                    this.EncodeAdam7IndexedPixels(quantized, deflateStream);
                 }
                 else
                 {
-                    this.EncodePixels(pixels, quantized, deflateStream);
+                    this.EncodeAdam7Pixels(pixels, deflateStream);
                 }
             }
-
-            buffer = memoryStream.ToArray();
-            bufferLength = buffer.Length;
+            else
+            {
+                this.EncodePixels(pixels, quantized, deflateStream);
+            }
         }
+
+        // Emit the chunks straight from the stream's own buffer rather than from a copy of the whole payload.
+        if (!memoryStream.TryGetBuffer(out var compressed))
+        {
+            compressed = new ArraySegment<byte>(memoryStream.ToArray());
+        }
+
+        var buffer = compressed.Array;
+        var bufferOffset = compressed.Offset;
+        var bufferLength = compressed.Count;
 
         // Store the chunks in repeated 64k blocks.
         // This reduces the memory load for decoding the image for many decoders.
@@ -953,7 +1053,7 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
                 length = MaxBlockSize;
             }
 
-            this.WriteChunk(stream, PngChunkType.Data, buffer, i * MaxBlockSize, length);
+            this.WriteChunk(stream, PngChunkType.Data, buffer, bufferOffset + (i * MaxBlockSize), length);
         }
     }
 

@@ -1,3 +1,5 @@
+using CodeBrix.Imaging.Metadata.Profiles.Icc;
+
 namespace CodeBrix.Imaging.ViewTransforms;
 
 /// <summary>
@@ -36,6 +38,11 @@ public class ViewTransformOptions
 
     /// <summary>
     /// Gets or sets how alpha is represented in the produced image. The default is <see cref="AlphaOutput.Straight"/>.
+    /// <see cref="AlphaOutput.Premultiplied"/> pixels are not marked as premultiplied anywhere in the image; see
+    /// <see cref="AlphaOutput.Premultiplied"/> for how to hand them to a graphics library as a
+    /// <see cref="PixelFormats.RawPixelBuffer"/> with <see cref="PixelFormats.PixelAlphaRepresentation.Associated"/>
+    /// rather than through <see cref="Image.ToRawPixelBuffer(PixelFormats.RawPixelLayout)"/>, which labels its
+    /// output straight alpha.
     /// </summary>
     public AlphaOutput Alpha { get; set; } = AlphaOutput.Straight;
 
@@ -44,4 +51,14 @@ public class ViewTransformOptions
     /// of parallelism. <see langword="null"/> (the default) means <see cref="Configuration.Default"/>.
     /// </summary>
     public Configuration Configuration { get; set; }
+
+    /// <summary>
+    /// Gets or sets an ICC profile that describes the produced image's pixels, for an output encoding the library does
+    /// not describe itself (for example <see cref="DisplayEncoding.Other"/>) or to replace the profile it would attach.
+    /// When set, the produced image's <see cref="Metadata.ImageMetadata.IccProfile"/> is a copy of this profile.
+    /// When <see langword="null"/> (the default), the library attaches a Display P3 profile to
+    /// <see cref="DisplayEncoding.DisplayP3"/> output and no profile to sRGB and <see cref="DisplayEncoding.Other"/>
+    /// output (a missing profile means sRGB). The profile is metadata only; it never changes the pixels.
+    /// </summary>
+    public IccProfile IccProfile { get; set; }
 }

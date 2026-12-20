@@ -43,15 +43,18 @@ public abstract partial class Image
 
     /// <summary>
     /// By reading the header on the provided stream this calculates the images format.
+    /// The stream is read from its current position, and that position is restored afterwards.
     /// </summary>
-    /// <param name="stream">The image stream to read the header from.</param>
+    /// <param name="stream">The seekable image stream to read the header from.</param>
     /// <param name="config">The configuration.</param>
     /// <returns>The mime type or null if none found.</returns>
     private static IImageFormat InternalDetectFormat(Stream stream, Configuration config)
     {
-        // We take a minimum of the stream length vs the max header size and always check below
-        // to ensure that only formats that headers fit within the given buffer length are tested.
-        var headerSize = (int)Math.Min(config.MaxHeaderSize, stream.Length);
+        // Only the bytes from the current position onwards belong to the image: a stream positioned
+        // after a prefix must not be judged on its total length.
+        var startPosition = stream.Position;
+        var remaining = stream.Length - startPosition;
+        var headerSize = (int)Math.Min(config.MaxHeaderSize, remaining);
         if (headerSize <= 0)
         {
             return null;
@@ -61,20 +64,42 @@ public abstract partial class Image
         // and heap allocation will never happen, there is no need for the usual try-finally ArrayPool dance.
         // The array case is only a safety mechanism following stackalloc best practices.
         var headersBuffer = headerSize > 512 ? new byte[headerSize] : stackalloc byte[headerSize];
-        var startPosition = stream.Position;
 
-        // Read doesn't always guarantee the full returned length so read a byte
-        // at a time until we get either our count or hit the end of the stream.
+        // Read doesn't always guarantee the full returned length so keep reading until we
+        // get either our count or hit the end of the stream.
         var n = 0;
-        int i;
-        do
+        try
         {
-            i = stream.Read(headersBuffer, n, headerSize - n);
-            n += i;
+            int i;
+            do
+            {
+                i = stream.Read(headersBuffer, n, headerSize - n);
+                n += i;
+            }
+            while (n < headerSize && i > 0);
         }
-        while (n < headerSize && i > 0);
+        finally
+        {
+            stream.Position = startPosition;
+        }
 
-        stream.Position = startPosition;
+        return DetectFormatFromHeader(headersBuffer[..n], config);
+    }
+
+    /// <summary>
+    /// Runs the configured format detectors against header bytes that were actually read.
+    /// A detector is consulted only when the bytes cover its whole header; when several detectors
+    /// match, the last match in enumeration order wins.
+    /// </summary>
+    /// <param name="header">The header bytes read from the image source; may be shorter than the maximum header size.</param>
+    /// <param name="config">The configuration.</param>
+    /// <returns>The detected format, or null if none matched.</returns>
+    private static IImageFormat DetectFormatFromHeader(ReadOnlySpan<byte> header, Configuration config)
+    {
+        if (header.IsEmpty)
+        {
+            return null;
+        }
 
         // Does the given stream contain enough data to fit in the header for the format
         // and does that data match the format specification?
@@ -82,9 +107,9 @@ public abstract partial class Image
         IImageFormat format = null;
         foreach (var formatDetector in config.ImageFormatsManager.FormatDetectors)
         {
-            if (formatDetector.HeaderSize <= headerSize)
+            if (formatDetector.HeaderSize <= header.Length)
             {
-                var attemptFormat = formatDetector.DetectFormat(headersBuffer);
+                var attemptFormat = formatDetector.DetectFormat(header);
                 if (attemptFormat != null)
                 {
                     format = attemptFormat;

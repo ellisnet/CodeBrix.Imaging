@@ -228,6 +228,13 @@ internal abstract class BaseExifReader
         Span<byte> offsetBuffer = stackalloc byte[8];
         for (ulong i = 0; i < count; i++)
         {
+            // The count is a 64-bit value from the file. Once fewer bytes remain than one entry needs, every further
+            // entry would be skipped anyway, so stop rather than loop over an impossible count.
+            if ((this.data.Length - this.data.Position) < 20)
+            {
+                break;
+            }
+
             this.ReadValue64(values, offsetBuffer);
         }
     }

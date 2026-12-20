@@ -113,6 +113,7 @@ public abstract partial class Image : IImage, IConfigurationProvider
     /// <param name="stream">The stream to save the image to.</param>
     /// <param name="encoder">The encoder to save the image with.</param>
     /// <exception cref="ArgumentNullException">Thrown if the stream or encoder is null.</exception>
+    /// <exception cref="ObjectDisposedException">The image has been disposed. Nothing is written in that case.</exception>
     public void Save(Stream stream, IImageEncoder encoder)
     {
         Guard.NotNull(stream, nameof(stream));
@@ -130,12 +131,17 @@ public abstract partial class Image : IImage, IConfigurationProvider
     /// <param name="encoder">The encoder to save the image with.</param>
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
     /// <exception cref="ArgumentNullException">Thrown if the stream or encoder is null.</exception>
+    /// <exception cref="ObjectDisposedException">The image has been disposed. Nothing is written in that case.</exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was canceled. When it is already canceled on entry, nothing is written.
+    /// </exception>
     /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
     public async Task SaveAsync(Stream stream, IImageEncoder encoder, CancellationToken cancellationToken = default)
     {
         Guard.NotNull(stream, nameof(stream));
         Guard.NotNull(encoder, nameof(encoder));
         this.EnsureNotDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
 
         await this.AcceptVisitorAsync(new EncodeVisitor(encoder, stream), cancellationToken).ConfigureAwait(false);
         this.UpdateExpectedFormat(encoder);

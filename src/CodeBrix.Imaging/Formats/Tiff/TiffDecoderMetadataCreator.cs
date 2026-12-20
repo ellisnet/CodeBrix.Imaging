@@ -52,6 +52,37 @@ internal static class TiffDecoderMetadataCreator
                     frameMetaData.IccProfile = new IccProfile(iccProfileBytes.Value);
                 }
             }
+
+            // The first frame's profile also describes the image, so encoders and other consumers that read
+            // ImageMetadata.IccProfile see it (each frame keeps its own copy as well).
+            if (frames[0].Metadata.IccProfile != null)
+            {
+                imageMetaData.IccProfile = frames[0].Metadata.IccProfile.DeepClone();
+            }
+        }
+
+        return imageMetaData;
+    }
+
+    /// <summary>
+    /// Creates the image metadata for Identify from the first frame's tags, including the embedded ICC profile
+    /// unless metadata is ignored.
+    /// </summary>
+    /// <param name="byteOrder">The byte order of the file.</param>
+    /// <param name="isBigTiff">Whether the file is a BigTIFF.</param>
+    /// <param name="rootFrameExifProfile">The tags of the first frame.</param>
+    /// <param name="ignoreMetadata">Whether metadata is ignored.</param>
+    /// <returns>The image metadata.</returns>
+    public static ImageMetadata CreateForIdentify(ByteOrder byteOrder, bool isBigTiff, ExifProfile rootFrameExifProfile, bool ignoreMetadata)
+    {
+        var imageMetaData = Create(byteOrder, isBigTiff, rootFrameExifProfile);
+        if (!ignoreMetadata)
+        {
+            var iccProfileBytes = rootFrameExifProfile.GetValue(ExifTag.IccProfile);
+            if (iccProfileBytes != null)
+            {
+                imageMetaData.IccProfile = new IccProfile(iccProfileBytes.Value);
+            }
         }
 
         return imageMetaData;

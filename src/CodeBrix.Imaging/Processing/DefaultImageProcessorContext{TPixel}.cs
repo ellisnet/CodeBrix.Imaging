@@ -50,11 +50,24 @@ internal class DefaultImageProcessorContext<TPixel> : IInternalImageProcessingCo
         if (!this.mutate && this.destination is null)
         {
             // Ensure we have cloned the source if we are not mutating as we might have failed
-            // to register any processors.
-            this.destination = this.source.Clone();
+            // to register any processors. The clone is built with this context's configuration,
+            // the one the caller passed to Clone, not the source image's own.
+            this.destination = this.source.Clone(this.Configuration);
         }
 
         return this.destination;
+    }
+
+    /// <inheritdoc/>
+    public void DisposeUnreturnedResult()
+    {
+        // Only a clone this context created is its own to release; when mutating, the destination
+        // is the caller's source image.
+        if (!this.mutate && this.destination is not null)
+        {
+            this.destination.Dispose();
+            this.destination = null;
+        }
     }
 
     /// <inheritdoc/>
@@ -82,8 +95,9 @@ internal class DefaultImageProcessorContext<TPixel> : IInternalImageProcessingCo
                 }
             }
 
-            // Not a cloning processor? We need to create a clone to operate on.
-            this.destination = this.source.Clone();
+            // Not a cloning processor? We need to create a clone to operate on, built with this
+            // context's configuration (and so its allocator and limits).
+            this.destination = this.source.Clone(this.Configuration);
         }
 
         // Standard processing pipeline.

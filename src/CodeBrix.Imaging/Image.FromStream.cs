@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -62,11 +63,7 @@ public abstract partial class Image
     /// <exception cref="NotSupportedException">The stream is not readable.</exception>
     /// <returns>A <see cref="Task{IImageFormat}"/> representing the asynchronous operation.</returns>
     public static Task<IImageFormat> DetectFormatAsync(Configuration configuration, Stream stream, CancellationToken cancellationToken = default)
-        => WithSeekableStreamAsync(
-            configuration,
-            stream,
-            (s, _) => InternalDetectFormat(s, configuration),
-            cancellationToken);
+        => InternalDetectFormatAsync(configuration, stream, cancellationToken);
 
     /// <summary>
     /// Reads the raw image information from the specified stream without fully decoding it.
@@ -706,6 +703,97 @@ public abstract partial class Image
         }
 
         throw new UnknownImageFormatException(sb.ToString());
+    }
+
+    /// <summary>
+    /// Detects the image format asynchronously, reading only the header bytes the configured
+    /// detectors need instead of buffering the whole stream.
+    /// </summary>
+    /// <remarks>
+    /// Earlier versions copied the whole remaining stream into memory first, which left the stream
+    /// at its end. That observable end state is kept: a seekable stream is moved to its end without
+    /// reading the rest, and a forward-only stream is drained through one small pooled scratch buffer.
+    /// </remarks>
+    /// <param name="configuration">The configuration.</param>
+    /// <param name="stream">The image stream to read the header from.</param>
+    /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+    /// <returns>The detected format, or null if none matched.</returns>
+    private static async Task<IImageFormat> InternalDetectFormatAsync(
+        Configuration configuration,
+        Stream stream,
+        CancellationToken cancellationToken)
+    {
+        Guard.NotNull(configuration, nameof(configuration));
+        Guard.NotNull(stream, nameof(stream));
+
+        if (!stream.CanRead)
+        {
+            throw new NotSupportedException("Cannot read from the stream.");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (stream.CanSeek && configuration.ReadOrigin == ReadOrigin.Begin)
+        {
+            stream.Position = 0;
+        }
+
+        var maxHeaderSize = configuration.MaxHeaderSize;
+        var header = maxHeaderSize > 0 ? new byte[maxHeaderSize] : Array.Empty<byte>();
+        var headerLength = 0;
+        var endOfStream = false;
+        while (headerLength < header.Length)
+        {
+            var read = await stream.ReadAsync(header.AsMemory(headerLength), cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+            {
+                endOfStream = true;
+                break;
+            }
+
+            headerLength += read;
+        }
+
+        var format = DetectFormatFromHeader(header.AsSpan(0, headerLength), configuration);
+
+        if (!endOfStream)
+        {
+            if (stream.CanSeek)
+            {
+                if (stream.Position < stream.Length)
+                {
+                    stream.Position = stream.Length;
+                }
+            }
+            else
+            {
+                await DrainAsync(stream, configuration.StreamProcessingBufferSize, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return format;
+    }
+
+    /// <summary>
+    /// Reads a forward-only stream to its end, discarding the bytes through one pooled scratch buffer.
+    /// </summary>
+    /// <param name="stream">The stream to drain.</param>
+    /// <param name="bufferSize">The size of the scratch buffer.</param>
+    /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+    /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
+    private static async Task DrainAsync(Stream stream, int bufferSize, CancellationToken cancellationToken)
+    {
+        var scratch = ArrayPool<byte>.Shared.Rent(bufferSize);
+        try
+        {
+            while (await stream.ReadAsync(scratch.AsMemory(0, bufferSize), cancellationToken).ConfigureAwait(false) > 0)
+            {
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(scratch);
+        }
     }
 
     /// <summary>

@@ -108,6 +108,17 @@ internal static class ViewTransformPipeline
         }
 
         image.Metadata.ColorTransformTag = tag ?? ColorTransformTag.For(transform);
+
+        // Describe the encoding the transform actually wrote; metadata only, the pixels are final. A profile the
+        // caller supplied in the options takes the place of the automatic one.
+        if (options.IccProfile != null)
+        {
+            image.Metadata.IccProfile = options.IccProfile.DeepClone();
+        }
+        else
+        {
+            DisplayEncodingIccProfiles.AttachTo(image.Metadata, transform.OutputEncoding);
+        }
         return image;
     }
 

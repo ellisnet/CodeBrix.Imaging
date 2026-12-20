@@ -26,69 +26,106 @@ internal static class TextLayout
         return LayoutText(textBox, options);
     }
 
+    /// <summary>
+    ///     Normalizes <see cref="TextOptions.TextRuns" /> into a contiguous, non-overlapping list of runs that
+    ///     covers every grapheme of <paramref name="text" />. Gaps (before, between or after the caller's runs,
+    ///     whatever their length) get runs in the default font; when runs overlap, the later-starting run wins
+    ///     (with equal starts, the later one in the list); runs starting at or after the end of the text are
+    ///     ignored. The caller's runs are NEVER changed: a run that needs a different font or range is replaced
+    ///     by a private copy of the same runtime type, so derived run types keep all their data. A run that needs
+    ///     no adjustment is used as-is, so renderers see the caller's own instance.
+    /// </summary>
+    /// <param name="text">The text being laid out.</param>
+    /// <param name="options">The options holding the caller's runs and the default font.</param>
+    /// <returns>The normalized runs, in order.</returns>
     public static IReadOnlyList<TextRun> BuildTextRuns(ReadOnlySpan<char> text, TextOptions options)
     {
+        var end = text.GetGraphemeCount();
         if (options.TextRuns is null || options.TextRuns.Count == 0)
             return new TextRun[]
             {
                 new()
                 {
                     Start = 0,
-                    End = text.GetGraphemeCount(),
+                    End = end,
                     Font = options.Font
                 }
             };
 
         var start = 0;
-        var end = text.GetGraphemeCount();
         List<TextRun> textRuns = new();
-        foreach (var textRun in options.TextRuns!.OrderBy(x => x.Start))
+
+        // Tracks which entries of textRuns are private (layout-owned) and so may be adjusted in place.
+        List<bool> isPrivate = new();
+        foreach (var callerRun in options.TextRuns.OrderBy(x => x.Start))
         {
+            // Invalid ranges are rejected exactly as before, even for runs this text does not reach.
+            callerRun.Validate();
+
+            // Options built for a longer text may be reused for a shorter one.
+            if (callerRun.Start >= end) continue;
+
             // Fill gaps within runs.
-            if (textRun.Start > start)
+            if (callerRun.Start > start)
+            {
                 textRuns.Add(new TextRun
                 {
                     Start = start,
-                    End = textRun.Start,
+                    End = callerRun.Start,
                     Font = options.Font
                 });
+                isPrivate.Add(true);
+            }
 
-            // Add the current run, ensuring the font is not null.
-            textRun.Font ??= options.Font;
-
-            // Ensure that the previous run does not overlap the current.
+            // Ensure that the previous run does not overlap the current one; drop it if nothing is left.
             if (textRuns.Count > 0)
             {
                 var prevIndex = textRuns.Count - 1;
                 var previous = textRuns[prevIndex];
-                previous.End = Math.Min(previous.End, textRun.Start);
+                if (previous.End > callerRun.Start)
+                {
+                    if (previous.Start >= callerRun.Start)
+                    {
+                        textRuns.RemoveAt(prevIndex);
+                        isPrivate.RemoveAt(prevIndex);
+                    }
+                    else
+                    {
+                        if (!isPrivate[prevIndex])
+                        {
+                            previous = previous.CopyForLayout();
+                            textRuns[prevIndex] = previous;
+                            isPrivate[prevIndex] = true;
+                        }
+
+                        previous.End = callerRun.Start;
+                    }
+                }
+            }
+
+            // Add the current run, ensuring the font is not null.
+            var textRun = callerRun;
+            var copied = false;
+            if (textRun.Font is null)
+            {
+                textRun = callerRun.CopyForLayout();
+                textRun.Font = options.Font;
+                copied = true;
             }
 
             textRuns.Add(textRun);
+            isPrivate.Add(copied);
             start = textRun.End;
         }
 
-        // Add a final run if required.
+        // Add a final run for any graphemes after the last run, however few.
         if (start < end)
-        {
-            // Offset error by user, last index in input string
-            // instead of exclusive index.
-            if (start == end - 1)
+            textRuns.Add(new TextRun
             {
-                var prevIndex = textRuns.Count - 1;
-                var previous = textRuns[prevIndex];
-                previous.End++;
-            }
-            else
-            {
-                textRuns.Add(new TextRun
-                {
-                    Start = start,
-                    End = end,
-                    Font = options.Font
-                });
-            }
-        }
+                Start = start,
+                End = end,
+                Font = options.Font
+            });
 
         return textRuns;
     }

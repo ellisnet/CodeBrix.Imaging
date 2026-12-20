@@ -31,7 +31,8 @@ internal sealed class JxlRawEncoder(JxlEncoder options, Configuration configurat
         { throw new ArgumentException("XYB coding quantizes samples; choose a positive distance or supply RGB planes for lossless encoding.", nameof(image)); }
         if (!xyb && !options.IsLossless) { throw new ArgumentException("CMYK and YCbCr raw planes require lossless Modular encoding.", nameof(options)); }
         JxlBitDepth depth = Depth(first.Planes[0]);
-        byte[] icc = image.Metadata.IccProfile?.ToByteArray();
+        // As in Encode: an explicit enumerated encoding takes precedence over the profile, which is not written.
+        byte[] icc = image.Encoding.ColorEncoding == null ? image.Metadata.IccProfile?.ToByteArray() : null;
         byte[] exif = image.Metadata.ExifProfile?.ToByteArray(), xmp = image.Metadata.XmpProfile?.Data;
         long metadataBytes = JxlEncoderPreflight.MetadataBytes(icc, exif, xmp, metadata.Jumbf);
         JxlEncoderPreflight.Require(metadataBytes, configuration.MemoryAllocator);

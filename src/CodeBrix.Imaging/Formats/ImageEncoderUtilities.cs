@@ -19,6 +19,11 @@ internal static class ImageEncoderUtilities
         CancellationToken cancellationToken)
         where TPixel : unmanaged, IPixel<TPixel>
     {
+        // Every built-in encoder enters here, so these checks guarantee that a disposed image or an
+        // already canceled token writes nothing to the destination, whatever the codec does later.
+        image.EnsureNotDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+
         var configuration = image.GetConfiguration();
         if (stream.CanSeek)
         {
@@ -27,7 +32,10 @@ internal static class ImageEncoderUtilities
         else
         {
             using var ms = new MemoryStream();
-            await DoEncodeAsync(ms);
+            await DoEncodeAsync(ms).ConfigureAwait(false);
+
+            // Canceled while encoding into the staging buffer: still nothing written to the destination.
+            cancellationToken.ThrowIfCancellationRequested();
             ms.Position = 0;
             await ms.CopyToAsync(stream, configuration.StreamProcessingBufferSize, cancellationToken)
                 .ConfigureAwait(false);
@@ -40,8 +48,10 @@ internal static class ImageEncoderUtilities
                 encoder.Encode(image, innerStream, cancellationToken);
                 return Task.CompletedTask;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                // Task.FromCanceled requires a canceled token; any other OperationCanceledException
+                // flows through the general case below unchanged.
                 return Task.FromCanceled(cancellationToken);
             }
             catch (Exception ex)
@@ -56,5 +66,9 @@ internal static class ImageEncoderUtilities
         Image<TPixel> image,
         Stream stream)
         where TPixel : unmanaged, IPixel<TPixel>
-        => encoder.Encode(image, stream, default);
+    {
+        // A disposed image must fail before the codec writes its header.
+        image.EnsureNotDisposed();
+        encoder.Encode(image, stream, default);
+    }
 }

@@ -93,6 +93,37 @@ public sealed class Image<TPixel> : Image
     }
 
     /// <summary>
+    /// Creates a one-frame image whose pixel memory is NOT initialized, for an import that overwrites every pixel
+    /// before the image is handed to anyone. The size is validated before any memory is allocated, with the same
+    /// checks and exceptions as the ordinary constructors; the pixels may hold whatever a previous user of pooled
+    /// memory left in them, so a caller that fails before writing them all must dispose the image and rethrow.
+    /// </summary>
+    /// <param name="configuration">The configuration of the new image; not null.</param>
+    /// <param name="width">The width of the image in pixels.</param>
+    /// <param name="height">The height of the image in pixels.</param>
+    /// <param name="metadata">The image metadata.</param>
+    /// <returns>The new image.</returns>
+    internal static Image<TPixel> CreateForFullOverwrite(Configuration configuration, int width, int height, ImageMetadata metadata)
+    {
+        ImageFrame<TPixel>.GuardSize(width, height);
+
+        Buffer2D<TPixel> pixels = configuration.MemoryAllocator.Allocate2D<TPixel>(
+            width,
+            height,
+            configuration.PreferContiguousImageBuffers,
+            AllocationOptions.None);
+        try
+        {
+            return new Image<TPixel>(configuration, pixels.FastMemoryGroup, width, height, metadata);
+        }
+        catch
+        {
+            pixels.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="Image{TPixel}"/> class
     /// wrapping an external <see cref="Buffer2D{TPixel}"/> pixel bufferx.
     /// </summary>
@@ -360,12 +391,21 @@ public sealed class Image<TPixel> : Image
         this.EnsureNotDisposed();
 
         var clonedFrames = new ImageFrame<TPixel>[this.frames.Count];
-        for (var i = 0; i < clonedFrames.Length; i++)
+        try
         {
-            clonedFrames[i] = this.frames[i].Clone(configuration);
-        }
+            for (var i = 0; i < clonedFrames.Length; i++)
+            {
+                clonedFrames[i] = this.frames[i].Clone(configuration);
+            }
 
-        return new Image<TPixel>(configuration, this.Metadata.DeepClone(), clonedFrames);
+            return new Image<TPixel>(configuration, this.Metadata.DeepClone(), clonedFrames);
+        }
+        catch
+        {
+            // Release the frames cloned so far (never the source's); the new image was not created
+            DisposeFrames(clonedFrames);
+            throw;
+        }
     }
 
     /// <summary>
@@ -379,12 +419,21 @@ public sealed class Image<TPixel> : Image
         this.EnsureNotDisposed();
 
         var clonedFrames = new ImageFrame<TPixel2>[this.frames.Count];
-        for (var i = 0; i < clonedFrames.Length; i++)
+        try
         {
-            clonedFrames[i] = this.frames[i].CloneAs<TPixel2>(configuration);
-        }
+            for (var i = 0; i < clonedFrames.Length; i++)
+            {
+                clonedFrames[i] = this.frames[i].CloneAs<TPixel2>(configuration);
+            }
 
-        return new Image<TPixel2>(configuration, this.Metadata.DeepClone(), clonedFrames);
+            return new Image<TPixel2>(configuration, this.Metadata.DeepClone(), clonedFrames);
+        }
+        catch
+        {
+            // Release the frames cloned so far (never the source's); the new image was not created
+            DisposeFrames(clonedFrames);
+            throw;
+        }
     }
 
     /// <inheritdoc/>
@@ -432,6 +481,16 @@ public sealed class Image<TPixel> : Image
         }
 
         this.UpdateSize(pixelSource.Size());
+    }
+
+    //Disposes every frame created so far; the slots after a failure are still null
+    private static void DisposeFrames<TFramePixel>(ImageFrame<TFramePixel>[] frames)
+        where TFramePixel : unmanaged, IPixel<TFramePixel>
+    {
+        foreach (ImageFrame<TFramePixel> frame in frames)
+        {
+            frame?.Dispose();
+        }
     }
 
     private static Size ValidateFramesAndGetSize(IEnumerable<ImageFrame<TPixel>> frames)

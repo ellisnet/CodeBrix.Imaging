@@ -25,6 +25,7 @@ public class TiffFrameMetadata : IDeepCloneable
     private TiffFrameMetadata(TiffFrameMetadata other)
     {
         this.BitsPerPixel = other.BitsPerPixel;
+        this.BitsPerSample = other.BitsPerSample;
         this.Compression = other.Compression;
         this.PhotometricInterpretation = other.PhotometricInterpretation;
         this.Predictor = other.Predictor;

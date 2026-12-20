@@ -49,7 +49,13 @@ internal sealed class JpegTiffCompression : TiffBaseDecompressor
 
     /// <inheritdoc/>
     protected override void Decompress(BufferedReadStream stream, int byteCount, int stripHeight, Span<byte> buffer)
+        => this.Decompress(stream, byteCount, stripHeight, buffer, CancellationToken.None);
+
+    /// <inheritdoc/>
+    protected override void Decompress(BufferedReadStream stream, int byteCount, int stripHeight, Span<byte> buffer, CancellationToken cancellationToken)
     {
+        // The nested JPEG decode uses the TIFF decode's configuration (and so its memory allocator) and cancellation
+        // token, and reads the strip from the current stream position (the strip offset).
         if (this.jpegTables != null)
         {
             using var jpegDecoder = new JpegDecoderCore(this.configuration, new JpegDecoder());
@@ -60,12 +66,11 @@ internal sealed class JpegTiffCompression : TiffBaseDecompressor
                 case TiffPhotometricInterpretation.WhiteIsZero:
                 {
                     using SpectralConverter<L8> spectralConverterGray = new GrayJpegSpectralConverter<L8>(this.configuration);
-                    var scanDecoderGray = new HuffmanScanDecoder(stream, spectralConverterGray, CancellationToken.None);
+                    var scanDecoderGray = new HuffmanScanDecoder(stream, spectralConverterGray, cancellationToken);
                     jpegDecoder.LoadTables(this.jpegTables, scanDecoderGray);
-                    jpegDecoder.ParseStream(stream, scanDecoderGray, CancellationToken.None);
+                    jpegDecoder.ParseStream(stream, scanDecoderGray, cancellationToken);
 
-                    // TODO: Should we pass through the CancellationToken from the tiff decoder?
-                    using var decompressedBuffer = spectralConverterGray.GetPixelBuffer(CancellationToken.None);
+                    using var decompressedBuffer = spectralConverterGray.GetPixelBuffer(cancellationToken);
                     CopyImageBytesToBuffer(buffer, decompressedBuffer);
                     break;
                 }
@@ -77,12 +82,11 @@ internal sealed class JpegTiffCompression : TiffBaseDecompressor
                 {
                     using var spectralConverter = this.photometricInterpretation == TiffPhotometricInterpretation.YCbCr ?
                         new RgbJpegSpectralConverter<Rgb24>(this.configuration) : new SpectralConverter<Rgb24>(this.configuration);
-                    var scanDecoder = new HuffmanScanDecoder(stream, spectralConverter, CancellationToken.None);
+                    var scanDecoder = new HuffmanScanDecoder(stream, spectralConverter, cancellationToken);
                     jpegDecoder.LoadTables(this.jpegTables, scanDecoder);
-                    jpegDecoder.ParseStream(stream, scanDecoder, CancellationToken.None);
+                    jpegDecoder.ParseStream(stream, scanDecoder, cancellationToken);
 
-                    // TODO: Should we pass through the CancellationToken from the tiff decoder?
-                    using var decompressedBuffer = spectralConverter.GetPixelBuffer(CancellationToken.None);
+                    using var decompressedBuffer = spectralConverter.GetPixelBuffer(cancellationToken);
                     CopyImageBytesToBuffer(buffer, decompressedBuffer);
                     break;
                 }
@@ -94,7 +98,10 @@ internal sealed class JpegTiffCompression : TiffBaseDecompressor
         }
         else
         {
-            using var image = Image.Load<Rgb24>(stream);
+            // Decode with the JPEG decoder directly rather than Image.Load: Image.Load would use the default
+            // configuration (or, given this configuration, could seek to the start of the stream for
+            // ReadOrigin.Begin) and would not observe the cancellation token.
+            using var image = new JpegDecoder().Decode<Rgb24>(this.configuration, stream, cancellationToken);
             CopyImageBytesToBuffer(buffer, image.Frames.RootFrame.PixelBuffer);
         }
     }

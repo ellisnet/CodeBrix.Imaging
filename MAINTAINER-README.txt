@@ -74,6 +74,17 @@ settings:
                           SUPPORTS_HASHCODE, SUPPORTS_MATHF,
                           SUPPORTS_CODECOVERAGE
 
+SUPPORTS_RUNTIME_INTRINSICS is deliberately NOT defined, so the x86-specific
+intrinsics code (AVX2, SSE and friends) that came with the vendored ImageSharp
+source is not compiled; those files fall back to their portable paths. SIMD
+in the built assembly comes only from the portable .NET vector APIs
+(Vector<T>, Vector128, Vector256), which the runtime accelerates on x64,
+ARM64 and other architectures from the same assembly, always with a scalar
+fallback. BGRA <-> RGBA reordering (LoadPixelDataFromBgra and the Rgba32 /
+Bgra32 conversions) uses Vector256/Vector128.Shuffle. Do not define the
+constant or add x86-only intrinsics; write new vector code against the
+portable APIs and keep a scalar path that gives identical results.
+
 Internals are exposed to the test project by src/CodeBrix.Imaging/
 InternalsVisibleTo.cs (InternalsVisibleTo CodeBrix.Imaging.Tests), so
 security-sensitive helpers (BitWriterUtils, the format decoders and the
@@ -117,29 +128,62 @@ constant, in tests/CodeBrix.Imaging.Tests/Core/ImageManipulationTests.cs:
     #endif
 
 The name is always TESTING_ON_<OS>_<USER>_USER (with the Windows fallback
-named simply TESTING_ON_WINDOWS). The constant is set in the test csproj:
+named simply TESTING_ON_WINDOWS). The constant is set in the test csproj, in a
+PropertyGroup that applies ONLY to the Debug|AnyCPU configuration:
 
     <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
       <DefineConstants>$(DefineConstants);TESTING_ON_WINDOWS</DefineConstants>
     </PropertyGroup>
 
-BEFORE RUNNING THE TESTS ON A NEW MACHINE:
-  1. Change that DefineConstants value to the constant matching this host's
-     OS and user, adding a new #elif branch (and folder path) to
-     ImageManipulationTests.cs if none of the existing ones fits.
-  2. Create the folder — the tests throw InvalidOperationException if the
-     configured folder does not exist. They do not create it.
-  3. Because TempFolder is used inside [InlineData], it MUST stay a `const`;
-     do not replace it with Path.GetTempPath() or any runtime lookup.
+A Release build of the test project defines none of these constants, so a
+Release test run ALWAYS uses the C:\Temp default, whatever that line says.
+The tests throw InvalidOperationException if the folder does not exist; they
+do not create it. Because TempFolder is used inside [InlineData], it MUST stay
+a `const`; do not replace it with Path.GetTempPath() or any runtime lookup.
 
-The Windows default is what the csproj ships with, so a fresh clone on Linux
-or macOS fails those tests until step 1 is done. That is expected, not a bug.
-Note that the DefineConstants line sits in the Debug|AnyCPU PropertyGroup: a
-Release test run always uses C:\Temp, so on Linux or macOS those tests fail in
-Release even after step 1 - run them in Debug.
+The csproj ships with the Windows default, so on a fresh clone those tests
+pass on Windows once C:\Temp exists. On Linux or macOS there are two ways to
+run them:
+
+  A. No csproj edit (works for Debug and Release). On Linux and macOS
+     `C:\Temp` is an ordinary relative folder name, resolved against the
+     working directory. Build, then run the test executable from its output
+     folder with a folder literally named `C:\Temp` (backslash included)
+     beside it:
+
+         dotnet build CodeBrix.Imaging.slnx -c Debug
+         cd tests/CodeBrix.Imaging.Tests/bin/Debug/net10.0
+         mkdir -p 'C:\Temp'
+         ./CodeBrix.Imaging.Tests
+
+     (bin/Release/net10.0 after a -c Release build works the same way.) Run
+     one class with ./CodeBrix.Imaging.Tests -class <Fully.Qualified.Name>.
+     The test images are written into that folder under bin/, which is never
+     committed.
+
+  B. Debug only, a real folder. Change the DefineConstants value to the
+     constant matching this host's OS and user (adding a new #elif branch and
+     folder path to ImageManipulationTests.cs if none fits), create that
+     folder, and run in Debug (`dotnet test --solution CodeBrix.Imaging.slnx`
+     builds Debug by default). Put the Windows default back before
+     committing. A Release run still needs option A.
+
+Without either, those tests fail on Linux or macOS. That is expected, not a
+bug.
 
 Some font tests skip themselves when the host has no system fonts installed
 (containers, minimal CI images). A skipped font test is not a failure.
+
+Codec and metadata tests build their input bytes in code from the format
+specifications and check encoder output against independently written
+reference bytes, not only a round trip through the library. The builders
+live beside the tests (under tests/CodeBrix.Imaging.Tests/):
+Formats/Png/PngTestFile.cs, Formats/Tiff/TestTiffBuilder.cs and
+Metadata/Profiles/Icc/IccTestProfiles.cs. Tests that check memory is
+released use a counting MemoryAllocator on a cloned Configuration (the
+CountingMemoryAllocator.cs files in Processing/ and Formats/Tiff/) rather
+than the process-wide MemoryDiagnostics, so tests running in parallel cannot
+disturb the count. New tests use SilverAssertions' fluent assertions.
 
 The variable-font tests (Fonts/VariableFontTests.cs, Fonts/Variations,
 Fonts/Cff/CffGlyphDataTests.cs) use the variable fonts embedded under
@@ -354,8 +398,10 @@ Re-check that list before advancing the vendored snapshot.
 
 Third-party code carried forward inside the ImageSharp source (all recorded in
 THIRD-PARTY-NOTICES.txt): SharpZipLib (MIT) for the Deflate implementation,
-Chromium (BSD-3-Clause) for the Crc32/Adler32 SIMD implementations, and .NET
-CoreFX (MIT) for the Stream read/write extensions.
+Chromium (BSD-3-Clause) for the Crc32/Adler32 SIMD implementations (present
+in the source but compiled out with SUPPORTS_RUNTIME_INTRINSICS; the notice
+stays because the code is still in the repository), and .NET CoreFX (MIT) for
+the Stream read/write extensions.
 
 JPEG XL UPSTREAMS AND RE-SYNC PROCEDURE
 ---------------------------------------
@@ -410,12 +456,13 @@ To pick up upstream fixes:
 
 VENDORED PER-FOLDER README.md FILES — DO NOT INDEX OR REWRITE
 --------------------------------------------------------------
-Twelve README.md files live under src/CodeBrix.Imaging/. They are upstream
-notes that came with the vendored source, recording where each codec or table
-was adapted from and pointing at format specifications. They are NOT part of
-the repository's documentation set: they are not listed in README-INDEX.txt,
-they are not packed, and they must not be rewritten into CodeBrix
-documentation. Leave them exactly as the upstream authors wrote them.
+The README.md files listed below live under src/CodeBrix.Imaging/. They are
+upstream notes that came with the vendored source, recording where each codec
+or table was adapted from and pointing at format specifications. They are
+NOT part of the repository's documentation set: they are not listed in
+README-INDEX.txt, they are not packed, and they must not be rewritten into
+CodeBrix documentation. Leave them exactly as the upstream authors wrote
+them.
 
     Compression/Zlib/README.md                     SharpZipLib
     Fonts/Unicode/README.md                        dotnet/runtime, ICU,
@@ -480,7 +527,7 @@ NOTES
     Shallow_clone_*. Do not revert to the upstream shape when re-syncing.
   * CodeBrix-only public API that does NOT exist upstream, and therefore has
     no upstream documentation to fall back on:
-        Image.LoadPixelDataFromBgra (4 overloads, SIMD channel reorder)
+        Image.LoadPixelDataFromBgra (portable vector channel reorder)
         CodeBrix.Imaging.Helpers.BmpFormatHelper +
             ExportAs8bppGrayscaleBmpFormat / ...Async (stream and path
             overloads, with and without a ColorMatrix)
@@ -593,6 +640,56 @@ NOTES
       - AdvancedTypographicUtils.Match stops below index 0, so a chained
         context rule whose backtrack reaches before the first glyph no longer
         throws ArgumentOutOfRangeException.
+      - TextLayout.BuildTextRuns never writes to the caller's TextRun objects:
+        a run whose font must be filled in or whose End must be trimmed is
+        replaced in the private list by TextRun.CopyForLayout() (a
+        MemberwiseClone, so derived run types keep their data). A trailing
+        gap of one grapheme uses the default font like any other gap
+        (upstream extended the last run by one); runs starting at or after
+        the end of the text are skipped; a run emptied by an overlap with
+        the same Start is dropped.
+  * CodeBrix divergences in the vendored image code (defect fixes and
+    additions; keep them when re-syncing):
+      - PNG reads and writes iCCP. Reading: the first valid profile before
+        PLTE/IDAT, inflate capped at 50,000,000 bytes, skipped silently when
+        invalid. Writing: right after IHDR; IgnoreMetadata and ExcludeAll
+        suppress it through a private filter bit (1 << 4), because
+        PngChunkFilter has no public iCCP member. Clear mode with 16-bit
+        output clears only pixels whose 16-bit alpha is 0. The non-generic
+        decode returns to the caller's start position, not 0. The 16-bit
+        tRNS transparent-colour key is read and written most significant
+        byte first, as the PNG specification requires (the vendored code
+        used least significant byte first).
+      - PBM/PGM/PPM follow the Netpbm specification: 16-bit samples most
+        significant byte first, per-sample maxval scaling
+        (PbmDecoderCore.ScaleSample) instead of upstream's whole-image
+        Brightness pass, exactly one separator byte after a binary header,
+        P4 rows padded per row, plain output wrapped at 70 characters, and
+        Identify counting the bits of every component.
+      - TIFF offsets are relative to the stream position at load and save
+        (Formats/Tiff/Utils/TiffStreamWindow.cs). At a non-zero origin a
+        failed header-relative read is retried once with absolute offsets,
+        for files older builds wrote there; at origin 0 nothing changes. A
+        BigTIFF directory entry count larger than the data left stops the
+        directory loop instead of spinning.
+      - Format detection judges only the bytes from the stream's current
+        position and gives each detector exactly the bytes read;
+        DetectFormatAsync reads only the header. BufferedReadStream and
+        ChunkedMemoryStream keep positions as long, and
+        BufferedReadStream.Seek(offset, SeekOrigin.End) is Length + offset.
+      - Path saves (ImageExtensions.Save/SaveAsync, the BmpFormatHelper path
+        exports) check for a disposed image and a canceled token before the
+        file is created; ImageEncoderUtilities checks both before any
+        built-in encoder writes.
+      - Clone(configuration, ...) builds the result with that configuration;
+        a failed Clone, CloneAs, CloneFrame or cloning processor disposes
+        what it had allocated.
+      - ICC: s15Fixed16ArrayType values are int32 / 65536 (upstream divided
+        by 256 again on read and multiplied by 256 on write), and tag-table
+        entries that share one data element get separate entry objects with
+        their own TagSignature.
+      - BGRA <-> RGBA reordering uses the portable vector shuffle in
+        Common/Helpers/SimdUtils.PortableShuffle.cs.
   * EMPTY GLYPHS (closed; Jeremy's ruling: fixed rule by default, old rule
     opt-in). Upstream's EmptyGlyphLoader handed the FIRST empty glyph a font
     resolved (usually the space) the outline and box of glyph 0 and every
@@ -619,8 +716,8 @@ NOTES
     .bmp files. If you change the palette or quantization, the reference files
     under tests/CodeBrix.Imaging.Tests/SampleFiles/ must be regenerated
     deliberately, not silently.
-  * The public surface is large (more than 600 public types). When you add a
-    feature area, add it to AGENT-README.txt in the same change — the file is
-    the contract agents read instead of the source.
+  * The public surface is large. When you add a feature area, or change
+    behaviour a consumer can see, update AGENT-README.txt in the same change
+    — the file is the contract agents read instead of the source.
 
 ================================================================================

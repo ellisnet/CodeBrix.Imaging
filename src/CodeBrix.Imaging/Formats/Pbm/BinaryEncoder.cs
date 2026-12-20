@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.IO;
 using CodeBrix.Imaging.Memory;
 using CodeBrix.Imaging.PixelFormats;
@@ -91,16 +92,23 @@ internal class BinaryEncoder
         var allocator = configuration.MemoryAllocator;
         using var row = allocator.Allocate<byte>(width * bytesPerPixel);
         var rowSpan = row.GetSpan();
+        using var samples = allocator.Allocate<L16>(width);
+        var sampleSpan = samples.GetSpan();
 
         for (var y = 0; y < height; y++)
         {
             var pixelSpan = pixelBuffer.DangerousGetRowSpan(y);
 
-            PixelOperations<TPixel>.Instance.ToL16Bytes(
+            PixelOperations<TPixel>.Instance.ToL16(
                 configuration,
                 pixelSpan,
-                rowSpan,
-                width);
+                sampleSpan);
+
+            // Netpbm stores 16-bit samples most-significant byte first.
+            for (var x = 0; x < width; x++)
+            {
+                BinaryPrimitives.WriteUInt16BigEndian(rowSpan.Slice(x * 2, 2), sampleSpan[x].PackedValue);
+            }
 
             stream.Write(rowSpan);
         }
@@ -141,16 +149,26 @@ internal class BinaryEncoder
         var allocator = configuration.MemoryAllocator;
         using var row = allocator.Allocate<byte>(width * bytesPerPixel);
         var rowSpan = row.GetSpan();
+        using var samples = allocator.Allocate<Rgb48>(width);
+        var sampleSpan = samples.GetSpan();
 
         for (var y = 0; y < height; y++)
         {
             var pixelSpan = pixelBuffer.DangerousGetRowSpan(y);
 
-            PixelOperations<TPixel>.Instance.ToRgb48Bytes(
+            PixelOperations<TPixel>.Instance.ToRgb48(
                 configuration,
                 pixelSpan,
-                rowSpan,
-                width);
+                sampleSpan);
+
+            // Netpbm stores 16-bit samples most-significant byte first.
+            for (var x = 0; x < width; x++)
+            {
+                var offset = x * bytesPerPixel;
+                BinaryPrimitives.WriteUInt16BigEndian(rowSpan.Slice(offset, 2), sampleSpan[x].R);
+                BinaryPrimitives.WriteUInt16BigEndian(rowSpan.Slice(offset + 2, 2), sampleSpan[x].G);
+                BinaryPrimitives.WriteUInt16BigEndian(rowSpan.Slice(offset + 4, 2), sampleSpan[x].B);
+            }
 
             stream.Write(rowSpan);
         }
@@ -166,8 +184,11 @@ internal class BinaryEncoder
         using var row = allocator.Allocate<L8>(width);
         var rowSpan = row.GetSpan();
 
-        var previousValue = 0;
-        var startBit = 0;
+        // Each row is packed 8 pixels per byte, leftmost pixel in the most-significant bit, 1 = black,
+        // and padded with zero bits to a whole byte.
+        using var packed = allocator.Allocate<byte>((width + 7) / 8);
+        var packedSpan = packed.GetSpan();
+
         for (var y = 0; y < height; y++)
         {
             var pixelSpan = pixelBuffer.DangerousGetRowSpan(y);
@@ -177,31 +198,16 @@ internal class BinaryEncoder
                 pixelSpan,
                 rowSpan);
 
-            for (var x = 0; x < width;)
+            packedSpan.Clear();
+            for (var x = 0; x < width; x++)
             {
-                var value = previousValue;
-                for (var i = startBit; i < 8; i++)
+                if (rowSpan[x].PackedValue < 128)
                 {
-                    if (rowSpan[x].PackedValue < 128)
-                    {
-                        value |= 0x80 >> i;
-                    }
-
-                    x++;
-                    if (x == width)
-                    {
-                        previousValue = value;
-                        startBit = (i + 1) & 7; // Round off to below 8.
-                        break;
-                    }
-                }
-
-                if (startBit == 0)
-                {
-                    stream.WriteByte((byte)value);
-                    previousValue = 0;
+                    packedSpan[x >> 3] |= (byte)(0x80 >> (x & 7));
                 }
             }
+
+            stream.Write(packedSpan);
         }
     }
 }
