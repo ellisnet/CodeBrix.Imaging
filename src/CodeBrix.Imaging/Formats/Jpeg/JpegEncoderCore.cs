@@ -107,7 +107,7 @@ internal sealed unsafe class JpegEncoderCore : IImageEncoderInternals
         }
 
         // Write Exif, XMP, ICC and IPTC profiles
-        this.WriteProfiles(metadata);
+        this.WriteProfiles(metadata, metadata.IccProfile ?? image.Frames.RootFrame.Metadata.IccProfile, componentCount);
 
         if (this.colorType == JpegColorType.Rgb)
         {
@@ -539,22 +539,15 @@ internal sealed unsafe class JpegEncoderCore : IImageEncoderInternals
     /// <summary>
     /// Writes the ICC profile.
     /// </summary>
-    /// <param name="iccProfile">The ICC profile to write.</param>
+    /// <param name="data">The bytes of the ICC profile to write; null for none.</param>
     /// <exception cref="ImageFormatException">
     /// Thrown if any of the ICC profiles size exceeds the limit.
     /// </exception>
-    private void WriteIccProfile(IccProfile iccProfile)
+    private void WriteIccProfile(byte[] data)
     {
-        if (iccProfile is null)
-        {
-            return;
-        }
-
         const int IccOverheadLength = 14;
         const int Max = 65533;
         const int MaxData = Max - IccOverheadLength;
-
-        var data = iccProfile.ToByteArray();
 
         if (data is null || data.Length == 0)
         {
@@ -617,10 +610,14 @@ internal sealed unsafe class JpegEncoderCore : IImageEncoderInternals
     }
 
     /// <summary>
-    /// Writes the metadata profiles to the image.
+    /// Writes the metadata profiles to the image. The ICC profile is written only when it suits the components
+    /// being written: a GRAY profile for one component, an RGB profile for three (YCbCr output holds RGB data).
+    /// A profile of any other colour space is left out of this file; the image's metadata is not changed.
     /// </summary>
     /// <param name="metadata">The image metadata.</param>
-    private void WriteProfiles(ImageMetadata metadata)
+    /// <param name="iccProfile">The ICC profile to write: the image's, or else the first frame's; null for none.</param>
+    /// <param name="componentCount">The number of components written.</param>
+    private void WriteProfiles(ImageMetadata metadata, IccProfile iccProfile, int componentCount)
     {
         if (metadata is null)
         {
@@ -635,7 +632,8 @@ internal sealed unsafe class JpegEncoderCore : IImageEncoderInternals
         metadata.SyncProfiles();
         this.WriteExifProfile(metadata.ExifProfile);
         this.WriteXmpProfile(metadata.XmpProfile);
-        this.WriteIccProfile(metadata.IccProfile);
+        var iccBytes = iccProfile?.ToByteArray();
+        this.WriteIccProfile(iccBytes != null && IccDataColorSpace.Matches(iccBytes, componentCount) ? iccBytes : null);
         this.WriteIptcProfile(metadata.IptcProfile);
     }
 

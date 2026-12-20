@@ -612,8 +612,21 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
     private void ReadScanlines<TPixel>(PngChunk chunk, ImageFrame<TPixel> image, PngMetadata pngMetadata)
         where TPixel : unmanaged, IPixel<TPixel>
     {
+        // A zero-length IDAT (allowed by the PNG specification) holds no data: the image data starts in the next
+        // non-empty IDAT. Without this, the zlib header would be read from the bytes of the following chunk.
+        var length = chunk.Length;
+        if (length == 0)
+        {
+            length = this.ReadNextDataChunk();
+            if (length == 0)
+            {
+                // Every IDAT chunk was empty: the image has no data at all.
+                PngThrowHelper.ThrowNoData();
+            }
+        }
+
         using var deframeStream = new ZlibInflateStream(this.currentStream, this.ReadNextDataChunk);
-        if (!deframeStream.AllocateNewBytes(chunk.Length, !this.hasImageData))
+        if (!deframeStream.AllocateNewBytes(length, !this.hasImageData))
         {
             return;
         }
@@ -703,30 +716,32 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
     private void DecodeInterlacedPixelData<TPixel>(DeflateStream compressedStream, ImageFrame<TPixel> image, PngMetadata pngMetadata)
         where TPixel : unmanaged, IPixel<TPixel>
     {
-        var pass = 0;
         var width = this.header.Width;
+        var height = this.header.Height;
         var imageBuffer = image.PixelBuffer;
-        while (true)
+        for (var pass = 0; pass < 7; pass++)
         {
             var numColumns = Adam7.ComputeColumns(width, pass);
 
-            if (numColumns == 0)
+            // A pass with no columns or no rows holds no scanlines at all, not even filter bytes; skip to the next pass.
+            if (numColumns == 0 || Adam7.ComputeBlockHeight(height, pass) == 0)
             {
-                pass++;
-
-                // This pass contains no data; skip to next pass
                 continue;
             }
 
             var bytesPerInterlaceScanline = this.CalculateScanlineLength(numColumns) + 1;
 
-            while (this.currentRow < this.header.Height)
+            // Each pass is filtered on its own: its first scanline has no previous scanline.
+            this.previousScanline.Clear();
+
+            for (this.currentRow = Adam7.FirstRow[pass]; this.currentRow < height; this.currentRow += Adam7.RowIncrement[pass])
             {
                 while (this.currentRowBytesRead < bytesPerInterlaceScanline)
                 {
                     var bytesRead = compressedStream.Read(this.scanline.GetSpan(), this.currentRowBytesRead, bytesPerInterlaceScanline - this.currentRowBytesRead);
                     if (bytesRead <= 0)
                     {
+                        // The image data ended early: keep the scanlines decoded so far, as for non-interlaced images.
                         goto EXIT;
                     }
 
@@ -768,26 +783,11 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
                 this.ProcessInterlacedDefilteredScanline(this.scanline.GetSpan(), rowSpan, pngMetadata, Adam7.FirstColumn[pass], Adam7.ColumnIncrement[pass]);
 
                 this.SwapScanlineBuffers();
-
-                this.currentRow += Adam7.RowIncrement[pass];
             }
-
-            pass++;
-            this.previousScanline.Clear();
-
-            if (pass < 7)
-            {
-                this.currentRow = Adam7.FirstRow[pass];
-            }
-            else
-            {
-                pass = 0;
-                break;
-            }
-
-            EXIT:
-            this.hasImageData = true;
         }
+
+        EXIT:
+        this.hasImageData = true;
     }
 
     /// <summary>
@@ -1407,7 +1407,8 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
     /// <summary>
     /// Reads the iCCP chunk: a profile name, a compression method and the zlib compressed ICC profile.
     /// The profile is attached to the image metadata as-is; no colour transform is applied to the pixels.
-    /// A chunk that breaks the PNG rules or does not hold a plausible ICC profile is skipped, like other bad ancillary chunks.
+    /// A chunk that breaks the PNG rules, does not hold a plausible ICC profile, or holds a profile whose colour space
+    /// contradicts the IHDR colour type is skipped, like other bad ancillary chunks.
     /// </summary>
     /// <param name="metadata">The metadata to attach the profile to.</param>
     /// <param name="data">The chunk data.</param>
@@ -1457,6 +1458,16 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
         finally
         {
             ArrayPool<byte>.Shared.Return(inflated);
+        }
+
+        // A profile whose colour space contradicts IHDR (GRAY on colour samples, RGB on grayscale samples, or any
+        // other colour space) does not describe the samples, so it is skipped like other invalid profiles. An iCCP
+        // chunk before IHDR (no validated header yet, so a bit depth of zero) cannot be checked and breaks the chunk
+        // order rules, so it is skipped too.
+        var colorChannels = this.header.ColorType is PngColorType.Grayscale or PngColorType.GrayscaleWithAlpha ? 1 : 3;
+        if (this.header.BitDepth == 0 || !IccDataColorSpace.Matches(profileBytes, colorChannels))
+        {
+            return;
         }
 
         var profile = new IccProfile(profileBytes);
@@ -1549,25 +1560,37 @@ internal sealed class PngDecoderCore : IImageDecoderInternals
     /// <returns>Count of bytes in the next data chunk, or 0 if there are no more data chunks left.</returns>
     private int ReadNextDataChunk()
     {
-        if (this.nextChunk != null)
+        while (true)
         {
-            return 0;
-        }
-
-        this.currentStream.ReadExactly(this.buffer, 0, 4);
-
-        if (this.TryReadChunk(out var chunk))
-        {
-            if (chunk.Type == PngChunkType.Data)
+            if (this.nextChunk != null)
             {
-                chunk.Data?.Dispose();
-                return chunk.Length;
+                return 0;
             }
 
-            this.nextChunk = chunk;
-        }
+            // The CRC of the IDAT chunk whose data was just consumed.
+            this.currentStream.ReadExactly(this.buffer, 0, 4);
 
-        return 0;
+            if (this.TryReadChunk(out var chunk))
+            {
+                if (chunk.Type == PngChunkType.Data)
+                {
+                    chunk.Data?.Dispose();
+
+                    // A zero-length IDAT contributes no bytes; its CRC follows at once, so move on to the next chunk
+                    // instead of reporting the end of the image data.
+                    if (chunk.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    return chunk.Length;
+                }
+
+                this.nextChunk = chunk;
+            }
+
+            return 0;
+        }
     }
 
     /// <summary>

@@ -297,10 +297,13 @@ internal class TiffDecoderCore : IImageDecoderInternals
         var reader = new DirectoryReader(stream, this.Configuration.MemoryAllocator);
         var directories = ReadDirectories(reader, requireDirectory);
 
-        var rootFrameExifProfile = directories.First();
+        // The image-level ICC profile follows the rule Decode applies to the frames it reads: every directory, or
+        // only the first when just the first frame is decoded.
+        var described = this.decodingMode is FrameDecodingMode.First ? directories.Take(1).ToList() : directories.ToList();
+        var rootFrameExifProfile = described.First();
         var rootMetadata = TiffFrameMetadata.Parse(rootFrameExifProfile);
 
-        var metadata = TiffDecoderMetadataCreator.CreateForIdentify(reader.ByteOrder, reader.IsBigTiff, rootFrameExifProfile, this.ignoreMetadata);
+        var metadata = TiffDecoderMetadataCreator.CreateForIdentify(reader.ByteOrder, reader.IsBigTiff, described, this.ignoreMetadata);
         var width = GetImageWidth(rootFrameExifProfile);
         var height = GetImageHeight(rootFrameExifProfile);
 

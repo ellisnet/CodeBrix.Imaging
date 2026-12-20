@@ -650,11 +650,14 @@ NOTES
         the same Start is dropped.
   * CodeBrix divergences in the vendored image code (defect fixes and
     additions; keep them when re-syncing):
-      - PNG reads and writes iCCP. Reading: the first valid profile before
-        PLTE/IDAT, inflate capped at 50,000,000 bytes, skipped silently when
-        invalid. Writing: right after IHDR; IgnoreMetadata and ExcludeAll
-        suppress it through a private filter bit (1 << 4), because
-        PngChunkFilter has no public iCCP member. Clear mode with 16-bit
+      - PNG reads and writes iCCP. Reading: the first valid profile after
+        IHDR and before PLTE/IDAT, inflate capped at 50,000,000 bytes,
+        skipped silently when invalid or when its colour space contradicts
+        the IHDR colour type. Writing: right after IHDR, the image's profile
+        or else the root frame's, only when its colour space suits the
+        colour type written (Metadata/Profiles/ICC/IccDataColorSpace.cs);
+        PngChunkFilter.ExcludeIccProfileChunk (1 << 4), IgnoreMetadata and
+        ExcludeAll suppress it. Clear mode with 16-bit
         output clears only pixels whose 16-bit alpha is 0. The non-generic
         decode returns to the caller's start position, not 0. The 16-bit
         tRNS transparent-colour key is read and written most significant
@@ -684,6 +687,15 @@ NOTES
       - Clone(configuration, ...) builds the result with that configuration;
         a failed Clone, CloneAs, CloneFrame or cloning processor disposes
         what it had allocated.
+      - JPEG writes the image's ICC profile or else the root frame's, only
+        when its colour space suits the component count (GRAY for one, RGB
+        for three). The TIFF decoder puts each page's profile on its frame
+        and on the image only when every decoded page has the same one; the
+        TIFF encoder writes a profile on every page (upstream: the image's
+        profile on the first page only) - the image's, else the frame's own,
+        when it suits the page's photometric interpretation.
+        CloneFrame/ExportFrame give the new image the frame's own profile
+        when the source has no image-level profile.
       - ICC: s15Fixed16ArrayType values are int32 / 65536 (upstream divided
         by 256 again on read and multiplied by 256 on write), and tag-table
         entries that share one data element get separate entry objects with

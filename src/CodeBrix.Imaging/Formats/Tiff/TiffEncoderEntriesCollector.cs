@@ -6,6 +6,7 @@ using CodeBrix.Imaging.Common.Helpers;
 using CodeBrix.Imaging.Formats.Tiff.Constants;
 using CodeBrix.Imaging.Metadata;
 using CodeBrix.Imaging.Metadata.Profiles.Exif;
+using CodeBrix.Imaging.Metadata.Profiles.Icc;
 using CodeBrix.Imaging.Metadata.Profiles.Xmp;
 
 namespace CodeBrix.Imaging.Formats.Tiff; //Was previously: namespace SixLabors.ImageSharp.Formats.Tiff;
@@ -24,6 +25,35 @@ internal class TiffEncoderEntriesCollector
 
     public void ProcessImageFormat(TiffEncoderCore encoder)
         => new ImageFormatProcessor(this).Process(encoder);
+
+    /// <summary>
+    /// Adds the ICC profile entry of one page, when there is a profile and its colour space suits the photometric
+    /// interpretation written: GRAY for BlackIsZero and WhiteIsZero, RGB for Rgb and PaletteColor, CMYK for
+    /// Separated. A profile of any other colour space would contradict the page's samples, so it is left out.
+    /// </summary>
+    /// <param name="profile">The page's profile: the image's when it has one, otherwise the frame's own; null for none.</param>
+    /// <param name="photometricInterpretation">The photometric interpretation the page is written with; null writes no profile.</param>
+    public void ProcessIccProfile(IccProfile profile, TiffPhotometricInterpretation? photometricInterpretation)
+    {
+        var bytes = profile?.ToByteArray();
+        if (bytes == null)
+        {
+            return;
+        }
+
+        var compatible = photometricInterpretation switch
+        {
+            TiffPhotometricInterpretation.BlackIsZero or TiffPhotometricInterpretation.WhiteIsZero => IccDataColorSpace.Is(bytes, IccColorSpaceType.Gray),
+            TiffPhotometricInterpretation.Rgb or TiffPhotometricInterpretation.PaletteColor => IccDataColorSpace.Is(bytes, IccColorSpaceType.Rgb),
+            TiffPhotometricInterpretation.Separated => IccDataColorSpace.Is(bytes, IccColorSpaceType.Cmyk),
+            _ => false,
+        };
+
+        if (compatible)
+        {
+            this.Add(new ExifByteArray(ExifTagValue.IccProfile, ExifDataType.Undefined) { Value = bytes });
+        }
+    }
 
     public void AddOrReplace(IExifValue entry)
     {
@@ -184,20 +214,6 @@ internal class TiffEncoderEntriesCollector
             else
             {
                 exifProfile.RemoveValue(ExifTag.IPTC);
-            }
-
-            if (imageMetadata.IccProfile != null)
-            {
-                var icc = new ExifByteArray(ExifTagValue.IccProfile, ExifDataType.Undefined)
-                {
-                    Value = imageMetadata.IccProfile.ToByteArray()
-                };
-
-                this.Collector.Add(icc);
-            }
-            else
-            {
-                exifProfile.RemoveValue(ExifTag.IccProfile);
             }
 
             if (xmpProfile != null)

@@ -13,6 +13,7 @@ using CodeBrix.Imaging.Formats.Png.Chunks;
 using CodeBrix.Imaging.Formats.Png.Filters;
 using CodeBrix.Imaging.Memory;
 using CodeBrix.Imaging.Metadata;
+using CodeBrix.Imaging.Metadata.Profiles.Icc;
 using CodeBrix.Imaging.PixelFormats;
 
 namespace CodeBrix.Imaging.Formats.Png; //Was previously: namespace SixLabors.ImageSharp.Formats.Png;
@@ -144,7 +145,7 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
             stream.Write(PngConstants.HeaderBytes);
 
             this.WriteHeaderChunk(stream);
-            this.WriteEmbeddedColorProfileChunk(stream, metadata);
+            this.WriteEmbeddedColorProfileChunk(stream, metadata.IccProfile ?? image.Frames.RootFrame.Metadata.IccProfile);
             this.WriteGammaChunk(stream);
             this.WritePaletteChunk(stream, quantized);
             this.WriteTransparencyChunk(stream, pngMetadata);
@@ -889,20 +890,29 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
     }
 
     /// <summary>
-    /// Writes the iCCP chunk holding the image's ICC profile, if it has one.
-    /// Must be written before the PLTE and IDAT chunks. No sRGB chunk is written, so the two never conflict.
+    /// Writes the iCCP chunk holding the ICC profile, if there is one and it suits the colour type being written:
+    /// a GRAY profile for grayscale (with or without alpha), an RGB profile for truecolour (with or without alpha)
+    /// and indexed colour. A profile of any other colour space would contradict IHDR, so it is left out of this file
+    /// (the image's metadata is not changed). Must be written before the PLTE and IDAT chunks. No sRGB chunk is
+    /// written, so the two never conflict.
     /// </summary>
     /// <param name="stream">The <see cref="Stream"/> containing image data.</param>
-    /// <param name="meta">The image metadata.</param>
-    private void WriteEmbeddedColorProfileChunk(Stream stream, ImageMetadata meta)
+    /// <param name="profile">The profile to write: the image's, or else the first frame's; null for none.</param>
+    private void WriteEmbeddedColorProfileChunk(Stream stream, IccProfile profile)
     {
         if (((this.options.ChunkFilter ?? PngChunkFilter.None) & PngChunkFilter.ExcludeIccProfileChunk) == PngChunkFilter.ExcludeIccProfileChunk)
         {
             return;
         }
 
-        var profileBytes = meta.IccProfile?.ToByteArray();
+        var profileBytes = profile?.ToByteArray();
         if (profileBytes is null || profileBytes.Length == 0)
+        {
+            return;
+        }
+
+        var colorChannels = this.options.ColorType is PngColorType.Grayscale or PngColorType.GrayscaleWithAlpha ? 1 : 3;
+        if (!IccDataColorSpace.Matches(profileBytes, colorChannels))
         {
             return;
         }
@@ -1118,6 +1128,12 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
             var startCol = Adam7.FirstColumn[pass];
             var blockWidth = Adam7.ComputeBlockWidth(width, pass);
 
+            // A pass with no columns or no rows holds no scanlines at all, not even filter bytes; skip to the next pass.
+            if (blockWidth == 0 || Adam7.ComputeBlockHeight(height, pass) == 0)
+            {
+                continue;
+            }
+
             var bytesPerScanline = this.bytesPerPixel <= 1
                 ? ((blockWidth * this.bitDepth) + 7) / 8
                 : blockWidth * this.bytesPerPixel;
@@ -1169,6 +1185,12 @@ internal sealed class PngEncoderCore : IImageEncoderInternals, IDisposable
             var startRow = Adam7.FirstRow[pass];
             var startCol = Adam7.FirstColumn[pass];
             var blockWidth = Adam7.ComputeBlockWidth(width, pass);
+
+            // A pass with no columns or no rows holds no scanlines at all, not even filter bytes; skip to the next pass.
+            if (blockWidth == 0 || Adam7.ComputeBlockHeight(height, pass) == 0)
+            {
+                continue;
+            }
 
             var bytesPerScanline = this.bytesPerPixel <= 1
                 ? ((blockWidth * this.bitDepth) + 7) / 8

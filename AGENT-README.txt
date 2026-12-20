@@ -642,8 +642,13 @@ PngEncoder (CodeBrix.Imaging.Formats.Png)
         ChunkFilter = PngChunkFilter.ExcludeAll
     });
 
-    Metadata.IccProfile is written as an iCCP chunk right after IHDR (so it
-    precedes PLTE and IDAT). ChunkFilter = ExcludeIccProfileChunk,
+    Metadata.IccProfile (or, when that is null, the first frame's
+    Frames.RootFrame.Metadata.IccProfile) is written as an iCCP chunk right
+    after IHDR (so it precedes PLTE and IDAT), but only when its colour space
+    suits the colour type written: a GRAY profile for Grayscale and
+    GrayscaleWithAlpha, an RGB profile for Rgb, RgbWithAlpha and Palette. Any
+    other profile is left out of that file (the image's metadata is not
+    changed). ChunkFilter = ExcludeIccProfileChunk,
     ExcludeAll or IgnoreMetadata leaves it out; the other Exclude* flags do
     not. No sRGB chunk is
     written, and gAMA only for a positive gamma. TransparentColorMode.Clear
@@ -656,8 +661,11 @@ PngDecoder      bool IgnoreMetadata
     An iCCP chunk is read into Metadata.IccProfile by Load and Identify
     (unless IgnoreMetadata). The profile only describes the pixels; nothing
     is converted. An invalid, duplicate (only the first counts), misplaced
-    (after PLTE or IDAT) or oversized (more than 50,000,000 bytes inflated)
-    profile is ignored. A truncated zTXt or iTXt chunk is skipped rather than
+    (before IHDR, or after PLTE or IDAT) or oversized (more than 50,000,000
+    bytes inflated) profile is ignored, and so is one whose colour space
+    contradicts the IHDR colour type (anything but GRAY for colour types 0
+    and 4, anything but RGB for 2, 3 and 6); the image still decodes. A
+    truncated zTXt or iTXt chunk is skipped rather than
     failing the load.
 
 JpegEncoder (CodeBrix.Imaging.Formats.Jpeg)
@@ -669,6 +677,11 @@ JpegEncoder (CodeBrix.Imaging.Formats.Jpeg)
     output; unknown enum values throw ArgumentOutOfRangeException. With a null
     option, unsupported source metadata falls back to a supported representation.
     Grayscale and RGB write only the single quantization table they use.
+    The ICC profile written is Metadata.IccProfile, or when that is null the
+    first frame's, and only when it suits the components written: a GRAY
+    profile for Luminance (one component), an RGB profile for the
+    three-component types (YCbCr holds RGB data). Any other profile is left
+    out of that file; the image's metadata is not changed.
 
     image.Save("out.jpg", new JpegEncoder
     {
@@ -756,9 +769,17 @@ TiffDecoder
     (so a bad file at a non-zero position is parsed twice; a file that reads
     correctly is parsed once). The encoder writes classic TIFF; BigTIFF is
     read only. An embedded ICC profile is read into each frame's metadata
-    (image.Frames[i].Metadata.IccProfile), and the first frame's profile
-    also into image.Metadata.IccProfile; the encoder writes
-    image.Metadata.IccProfile. JPEG-compressed strips are decoded with the
+    (image.Frames[i].Metadata.IccProfile). image.Metadata.IccProfile is set
+    too, to a copy, only when every decoded frame carries a profile and they
+    are all byte-identical (always so for a single page); when pages differ,
+    or some are untagged, it stays null and each frame keeps its own.
+    Identify applies the same rule to the directories a decode would read
+    (all of them, or only the first with FrameDecodingMode.First). The
+    encoder writes a profile on every page: image.Metadata.IccProfile when
+    it is set, otherwise that frame's own Metadata.IccProfile, and only when
+    it suits the photometric interpretation written (GRAY for BlackIsZero
+    and WhiteIsZero, RGB for Rgb and PaletteColor); any other profile is
+    left out of that page. JPEG-compressed strips are decoded with the
     caller's Configuration and cancellation token.
 
 TgaEncoder (CodeBrix.Imaging.Formats.Tga)
@@ -2212,13 +2233,39 @@ tags share one data element (rTRC/gTRC/bTRC often do). For a profile built
 from bytes, ToByteArray returns those bytes unchanged.
 
 Which codecs carry ICC profiles: the PNG (iCCP), JPEG, WebP, TIFF and JPEG
-XL decoders set ImageMetadata.IccProfile (the TIFF decoder also sets each
-frame's ImageFrameMetadata.IccProfile, and the image gets the first frame's
-profile). The PNG, JPEG, TIFF and JPEG XL encoders write
-ImageMetadata.IccProfile; the WebP encoder does not write one, and BMP, GIF,
-TGA and PBM carry none. Only the JPEG XL codec (see COLOR, ICC AND HDR) and
-CMYK JPEG decoding convert pixels for a profile; everywhere else the profile
-is carried as metadata and the pixels are left as they are.
+XL decoders set ImageMetadata.IccProfile. The PNG decoder ignores a profile
+whose colour space contradicts IHDR. The TIFF decoder sets each frame's
+ImageFrameMetadata.IccProfile and sets ImageMetadata.IccProfile only when
+every frame carries the same profile; otherwise the profiles stay on their
+frames. The PNG, JPEG, TIFF and JPEG XL encoders write
+ImageMetadata.IccProfile; PNG and JPEG, which write one frame, fall back to
+the first frame's profile when the image has none, and TIFF falls back to
+each page's own frame profile. The WebP encoder does not
+write one, and BMP, GIF, TGA and PBM carry none. Only the JPEG XL codec (see
+COLOR, ICC AND HDR) and CMYK JPEG decoding convert pixels for a profile;
+everywhere else the profile is carried as metadata and the pixels are left
+as they are.
+
+Per-frame profiles: ToRawPixelBuffer(frameIndex) carries the image's profile,
+or when there is none that frame's own; CloneFrame and ExportFrame give the
+new image the frame's own profile when the source has no image-level one. A
+profile you set on image.Metadata.IccProfile always wins over the frames'.
+
+Encoders never write a profile that contradicts the samples they write: PNG,
+JPEG and TIFF leave out a profile whose colour space (header bytes 16-19)
+does not suit the output colour type (GRAY for grayscale, RGB for colour and
+indexed); JPEG XL leaves out a profile that is neither RGB nor GRAY, and a
+GRAY profile when the samples are not neutral (red, green and blue differ
+somewhere), writing the samples as they are. The image's metadata is never
+changed by this, and no pixels are converted.
+
+Stale profiles: a profile describes samples in one colour model. After you
+change an image's colour model (grayscale pixels edited to colour, or the
+other way round, or samples converted to another colour space), set
+image.Metadata.IccProfile (and any frame's Metadata.IccProfile) to a profile
+that describes the new samples, or to null for sRGB. The encoders' omission
+rule above avoids writing a contradictory file, but only a correct profile
+keeps the colours right.
 
 IPTC
 ----
@@ -2282,7 +2329,10 @@ ExportFrame vs CloneFrame is the sharp edge: ExportFrame REMOVES the frame
 from the source image and hands it to you as a standalone Image; CloneFrame
 copies it and leaves the collection intact. RemoveFrame (and therefore
 ExportFrame) throws InvalidOperationException("Cannot remove last frame.") if
-only one frame is left.
+only one frame is left. The new image gets a copy of the source image's
+metadata; when the source has no image-level ICC profile, the new image's
+Metadata.IccProfile is a copy of that frame's own profile (if any), so a page
+of a multipage TIFF keeps its own profile when extracted.
 
     using var gif = Image.Load<Rgba32>("animated.gif");
     Console.WriteLine($"{gif.Frames.Count} frames");
@@ -2725,10 +2775,14 @@ compression. Streams remain open. Effort 11 requires AllowExpertEffort = true.
   * ICC transport is prepared before writing the container. Profiles over
     4 MiB require Level 10 and a container.
   * GRAY profiles are accepted with RGB(A) buffers when every frame has equal
-    color samples. Validation occurs before output and preserves exact
-    floating-point bits; colored samples with a gray profile are rejected,
-    except transparent colors explicitly discarded by
-    TransparentColorMode.Clear. The source is not modified.
+    color samples; the file is then grayscale and carries the profile. The
+    check runs before output and compares exact floating-point bits
+    (transparent colors explicitly discarded by TransparentColorMode.Clear
+    are not checked). When some sample is colored, the GRAY profile does not
+    describe the image: the samples are written as color, unconverted, and
+    the profile is left out of the file. A profile that is neither RGB nor
+    GRAY (CMYK, Lab, ...) is left out the same way. A truncated profile
+    still throws ArgumentException. The source is not modified.
   * HalfSingle, HalfVector2 and HalfVector4 use their IEEE binary16 sample
     values directly, matching RgbaVector's floating-point semantics; signed
     zeros, subnormals, infinities and NaN payloads are retained. This bypasses

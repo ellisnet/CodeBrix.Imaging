@@ -115,7 +115,8 @@ public abstract class ImageFrameCollection : IDisposable, IEnumerable<ImageFrame
 
     /// <summary>
     /// Removes the frame at the specified index and creates a new image with only the removed frame
-    /// with the same metadata as the original image.
+    /// with the same metadata as the original image. When the original image has no image-level ICC profile,
+    /// the new image takes a copy of the frame's own profile, if it has one.
     /// </summary>
     /// <param name="index">The zero-based index of the frame to export.</param>
     /// <exception cref="InvalidOperationException">Cannot remove last frame.</exception>
@@ -129,7 +130,8 @@ public abstract class ImageFrameCollection : IDisposable, IEnumerable<ImageFrame
 
     /// <summary>
     /// Creates an <see cref="Image{T}"/> with only the frame at the specified index
-    /// with the same metadata as the original image.
+    /// with the same metadata as the original image. When the original image has no image-level ICC profile,
+    /// the new image takes a copy of the frame's own profile, if it has one.
     /// </summary>
     /// <param name="index">The zero-based index of the frame to clone.</param>
     /// <returns>The new <see cref="Image{TPixel}"/> with the specified frame.</returns>

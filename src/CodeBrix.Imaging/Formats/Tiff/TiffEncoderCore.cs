@@ -241,6 +241,10 @@ internal sealed class TiffEncoderCore : IImageEncoderInternals
         entriesCollector.ProcessFrameInfo(frame, imageMetadata);
         entriesCollector.ProcessImageFormat(this);
 
+        // Every page carries the image's ICC profile when it has one (an explicit or common profile wins),
+        // otherwise its own frame's profile, when that suits the photometric interpretation written.
+        entriesCollector.ProcessIccProfile(imageMetadata.IccProfile ?? frame.Metadata.IccProfile, this.PhotometricInterpretation);
+
         this.frameMarkers.Add((ifdOffset, (uint)writer.Position));
 
         return this.WriteIfd(writer, entriesCollector.Entries);

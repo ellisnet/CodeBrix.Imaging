@@ -61,12 +61,18 @@ internal sealed class JxlEncoderCore(JxlEncoder options) : IImageEncoderInternal
             if (icc.AsSpan(16, 4).SequenceEqual("RGB "u8)) { gray = false; }
             else if (icc.AsSpan(16, 4).SequenceEqual("GRAY"u8))
             {
-                if (!gray && !this.HasNeutralSamples(image, configuration, alpha, cancellationToken))
-                { throw new ArgumentException("A grayscale ICC profile requires equal red, green and blue samples in every frame.", nameof(image)); }
-                gray = true;
+                // A GRAY profile on colour samples (red, green and blue differ somewhere, in any frame) does not
+                // describe what is encoded: the samples are written as colour, unconverted, and the profile is left
+                // out of the file. Neutral samples are written as grayscale with the profile, as before.
+                if (!gray && !this.HasNeutralSamples(image, configuration, alpha, cancellationToken)) { icc = null; }
+                else { gray = true; }
             }
             else
-            { throw new ArgumentException("The ICC color space must match the image's RGB or grayscale samples.", nameof(image)); }
+            {
+                // A profile of any other colour space (CMYK, Lab, ...) does not describe the RGB or gray samples
+                // being encoded: they are written as they are and the profile is left out of the file.
+                icc = null;
+            }
         }
         uint exifOrientation = image.Metadata.ExifProfile?.GetValue(ExifTag.Orientation)?.Value ?? 0U;
         // Invalid legacy Exif values (commonly zero) carry no orientation.

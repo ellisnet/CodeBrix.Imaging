@@ -132,7 +132,7 @@ public class JxlEncoderColorEncodingPrecedenceTests
     [Fact]
     public void Encode_with_color_encoding_ignores_a_grayscale_profile_on_rgb_samples()
     {
-        //Arrange: a GRAY profile on colourful RGB samples is refused without ColorEncoding; with it, the profile is not used.
+        //Arrange: a GRAY profile on colourful RGB samples is left out without ColorEncoding; with it, the profile is not used either.
         using Image<Rgba32> withProfile = CreatePattern();
         withProfile.Metadata.IccProfile = new IccProfile(JxlIccSynthesis.Create(new JxlColorEncoding { ColorSpace = 1 }));
         using Image<Rgba32> withoutProfile = CreatePattern();

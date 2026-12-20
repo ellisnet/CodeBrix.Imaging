@@ -80,32 +80,42 @@ public class JxlProfileCompatibilityTests
 
     [Theory]
     [InlineData(false)] [InlineData(true)]
-    public void colored_samples_in_later_frames_reject_before_output(bool lossless)
+    public void colored_samples_in_later_frames_drop_the_gray_profile(bool lossless)
     {
+        // A GRAY profile does not describe colour samples: they are written as colour and the profile is left out.
         using Image<Rgba32> source = new(1027, 2, new Rgba32(64, 64, 64)); source.Frames.CreateFrame();
         source.Metadata.IccProfile = new(GrayProfile()); source.Frames[1][1026, 1] = new(255, 0, 0);
         using MemoryStream encoded = new();
-        Assert.Throws<ArgumentException>(() => new JxlEncoder { Lossless = lossless }.Encode(source, encoded));
-        Assert.Equal(0, encoded.Length);
+        new JxlEncoder { Lossless = lossless }.Encode(source, encoded);
+        encoded.Position = 0; using Image<Rgba32> decoded = Image.Load<Rgba32>(encoded);
+        AssertNotGray(decoded);
+        if (lossless) { Assert.Equal(new Rgba32(255, 0, 0), decoded.Frames[1][1026, 1]); Assert.Equal(new Rgba32(64, 64, 64), decoded.Frames[0][0, 0]); }
     }
 
     [Theory]
     [InlineData(false)] [InlineData(true)]
     public void float_gray_profile_checks_signed_zero_bits(bool half)
     {
+        // Negative and positive zero differ, so the samples are not neutral: they are written as colour, keeping the
+        // sign bit, and the GRAY profile is left out.
         using MemoryStream output = new();
         if (half)
         {
             using Image<HalfVector4> source = new(1, 1, new HalfVector4 { PackedValue = 0x3c00000000008000UL });
             source.Metadata.IccProfile = new(GrayProfile());
-            Assert.Throws<ArgumentException>(() => new JxlEncoder { Lossless = true }.Encode(source, output));
+            new JxlEncoder { Lossless = true }.Encode(source, output);
+            output.Position = 0; using Image<HalfVector4> actual = Image.Load<HalfVector4>(output);
+            AssertNotGray(actual); Assert.Equal(source[0, 0].PackedValue, actual[0, 0].PackedValue);
         }
         else
         {
             using Image<RgbaVector> source = new(1, 1, new RgbaVector(-0f, 0, 0, 1)); source.Metadata.IccProfile = new(GrayProfile());
-            Assert.Throws<ArgumentException>(() => new JxlEncoder { Lossless = true }.Encode(source, output));
+            new JxlEncoder { Lossless = true }.Encode(source, output);
+            output.Position = 0; using Image<RgbaVector> actual = Image.Load<RgbaVector>(output);
+            AssertNotGray(actual);
+            Assert.Equal(BitConverter.SingleToInt32Bits(-0f), BitConverter.SingleToInt32Bits(actual[0, 0].R));
+            Assert.Equal(BitConverter.SingleToInt32Bits(0f), BitConverter.SingleToInt32Bits(actual[0, 0].G));
         }
-        Assert.Equal(0, output.Length);
     }
 
     [Fact]
@@ -126,10 +136,14 @@ public class JxlProfileCompatibilityTests
     public void explicit_transparent_color_clearing_allows_hidden_non_gray_samples()
     {
         using Image<Rgba32> source = new(1, 1, new Rgba32(255, 0, 100, 0)); source.Metadata.IccProfile = new(GrayProfile());
+        using MemoryStream kept = new();
+        new JxlEncoder { Lossless = true }.Encode(source, kept);
+        kept.Position = 0; using Image<Rgba32> colour = Image.Load<Rgba32>(kept);
+        AssertNotGray(colour); Assert.Equal(new Rgba32(255, 0, 100, 0), colour[0, 0]);
         using MemoryStream stream = new();
-        Assert.Throws<ArgumentException>(() => new JxlEncoder { Lossless = true }.Encode(source, stream));
         new JxlEncoder { Lossless = true, TransparentColorMode = JxlTransparentColorMode.Clear }.Encode(source, stream);
         stream.Position = 0; using Image<Rgba32> actual = Image.Load<Rgba32>(stream); Assert.Equal(default, actual[0, 0]);
+        Assert.Equal(GrayProfile(), actual.Metadata.IccProfile.ToByteArray());
         Assert.Equal(new Rgba32(255, 0, 100, 0), source[0, 0]);
     }
 
@@ -156,6 +170,12 @@ public class JxlProfileCompatibilityTests
             for (int x = 0; x < source.Width; x++) { Assert.Equal(source[x, y], actual[x, y]); }
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    // The GRAY profile was left out: the decoder reports no profile, or one it synthesized for enumerated RGB.
+    private static void AssertNotGray(Image image)
+    {
+        if (image.Metadata.IccProfile != null) { Assert.Equal("RGB "u8.ToArray(), image.Metadata.IccProfile.ToByteArray().AsSpan(16, 4).ToArray()); }
     }
 
     private static byte[] GrayProfile() => JxlIccSynthesis.Create(new() { ColorSpace = 1 });

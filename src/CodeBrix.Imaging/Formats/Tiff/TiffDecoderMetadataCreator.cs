@@ -53,11 +53,19 @@ internal static class TiffDecoderMetadataCreator
                 }
             }
 
-            // The first frame's profile also describes the image, so encoders and other consumers that read
-            // ImageMetadata.IccProfile see it (each frame keeps its own copy as well).
-            if (frames[0].Metadata.IccProfile != null)
+            // A profile shared by every decoded frame also describes the image, so encoders and other consumers
+            // that read ImageMetadata.IccProfile see it (each frame keeps its own copy as well). When the frames
+            // differ, or some are untagged, no single profile describes the image: each frame keeps its own only.
+            var profiles = new byte[frames.Count][];
+            for (var i = 0; i < frames.Count; i++)
             {
-                imageMetaData.IccProfile = frames[0].Metadata.IccProfile.DeepClone();
+                profiles[i] = frames[i].Metadata.IccProfile?.ToByteArray();
+            }
+
+            var common = GetCommonIccProfile(profiles);
+            if (common != null)
+            {
+                imageMetaData.IccProfile = new IccProfile(common);
             }
         }
 
@@ -65,27 +73,56 @@ internal static class TiffDecoderMetadataCreator
     }
 
     /// <summary>
-    /// Creates the image metadata for Identify from the first frame's tags, including the embedded ICC profile
-    /// unless metadata is ignored.
+    /// Creates the image metadata for Identify from the first frame's tags. Unless metadata is ignored, it includes
+    /// the embedded ICC profile when every described frame carries the same profile, the rule Decode follows.
     /// </summary>
     /// <param name="byteOrder">The byte order of the file.</param>
     /// <param name="isBigTiff">Whether the file is a BigTIFF.</param>
-    /// <param name="rootFrameExifProfile">The tags of the first frame.</param>
+    /// <param name="frameExifProfiles">The tags of the frames a decode would read, the first frame first.</param>
     /// <param name="ignoreMetadata">Whether metadata is ignored.</param>
     /// <returns>The image metadata.</returns>
-    public static ImageMetadata CreateForIdentify(ByteOrder byteOrder, bool isBigTiff, ExifProfile rootFrameExifProfile, bool ignoreMetadata)
+    public static ImageMetadata CreateForIdentify(ByteOrder byteOrder, bool isBigTiff, IReadOnlyList<ExifProfile> frameExifProfiles, bool ignoreMetadata)
     {
-        var imageMetaData = Create(byteOrder, isBigTiff, rootFrameExifProfile);
+        var imageMetaData = Create(byteOrder, isBigTiff, frameExifProfiles.First());
         if (!ignoreMetadata)
         {
-            var iccProfileBytes = rootFrameExifProfile.GetValue(ExifTag.IccProfile);
-            if (iccProfileBytes != null)
+            var profiles = new byte[frameExifProfiles.Count][];
+            for (var i = 0; i < frameExifProfiles.Count; i++)
             {
-                imageMetaData.IccProfile = new IccProfile(iccProfileBytes.Value);
+                profiles[i] = frameExifProfiles[i].GetValue(ExifTag.IccProfile)?.Value;
+            }
+
+            var common = GetCommonIccProfile(profiles);
+            if (common != null)
+            {
+                imageMetaData.IccProfile = new IccProfile((byte[])common.Clone());
             }
         }
 
         return imageMetaData;
+    }
+
+    /// <summary>
+    /// Gets the ICC profile every frame carries, when they all carry one with the same bytes.
+    /// </summary>
+    /// <param name="profiles">The profile bytes of each frame; null for an untagged frame.</param>
+    /// <returns>The first frame's profile bytes when every frame has an identical profile; otherwise null.</returns>
+    private static byte[] GetCommonIccProfile(byte[][] profiles)
+    {
+        if (profiles.Length == 0 || profiles[0] == null)
+        {
+            return null;
+        }
+
+        for (var i = 1; i < profiles.Length; i++)
+        {
+            if (profiles[i] == null || !profiles[i].AsSpan().SequenceEqual(profiles[0]))
+            {
+                return null;
+            }
+        }
+
+        return profiles[0];
     }
 
     public static ImageMetadata Create(ByteOrder byteOrder, bool isBigTiff, ExifProfile exifProfile)

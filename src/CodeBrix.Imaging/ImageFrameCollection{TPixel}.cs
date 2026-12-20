@@ -6,6 +6,7 @@ using System.Collections;
 using System.Collections.Generic;
 using CodeBrix.Imaging.Advanced;
 using CodeBrix.Imaging.Memory;
+using CodeBrix.Imaging.Metadata;
 using CodeBrix.Imaging.PixelFormats;
 
 namespace CodeBrix.Imaging; //Was previously: namespace SixLabors.ImageSharp;
@@ -254,7 +255,8 @@ public sealed class ImageFrameCollection<TPixel> : ImageFrameCollection, IEnumer
 
     /// <summary>
     /// Removes the frame at the specified index and creates a new image with only the removed frame
-    /// with the same metadata as the original image.
+    /// with the same metadata as the original image. When the original image has no image-level ICC profile,
+    /// the new image takes a copy of the frame's own profile, if it has one.
     /// </summary>
     /// <param name="index">The zero-based index of the frame to export.</param>
     /// <exception cref="InvalidOperationException">Cannot remove last frame.</exception>
@@ -272,12 +274,13 @@ public sealed class ImageFrameCollection<TPixel> : ImageFrameCollection, IEnumer
 
         this.frames.Remove(frame);
 
-        return new Image<TPixel>(this.parent.GetConfiguration(), this.parent.Metadata.DeepClone(), new[] { frame });
+        return new Image<TPixel>(this.parent.GetConfiguration(), this.CreateSingleFrameMetadata(frame), new[] { frame });
     }
 
     /// <summary>
     /// Creates an <see cref="Image{T}"/> with only the frame at the specified index
-    /// with the same metadata as the original image.
+    /// with the same metadata as the original image. When the original image has no image-level ICC profile,
+    /// the new image takes a copy of the frame's own profile, if it has one.
     /// </summary>
     /// <param name="index">The zero-based index of the frame to clone.</param>
     /// <returns>The new <see cref="Image{TPixel}"/> with the specified frame.</returns>
@@ -289,7 +292,7 @@ public sealed class ImageFrameCollection<TPixel> : ImageFrameCollection, IEnumer
         var clonedFrame = frame.Clone();
         try
         {
-            return new Image<TPixel>(this.parent.GetConfiguration(), this.parent.Metadata.DeepClone(), new[] { clonedFrame });
+            return new Image<TPixel>(this.parent.GetConfiguration(), this.CreateSingleFrameMetadata(frame), new[] { clonedFrame });
         }
         catch
         {
@@ -297,6 +300,24 @@ public sealed class ImageFrameCollection<TPixel> : ImageFrameCollection, IEnumer
             clonedFrame.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Copies the parent image's metadata for a new image made of one of its frames. When the parent has no
+    /// image-level ICC profile, a copy of the frame's own profile (if any) becomes the new image's profile, because
+    /// it describes the only frame the new image holds.
+    /// </summary>
+    /// <param name="frame">The frame the new image is made of.</param>
+    /// <returns>The metadata for the new image.</returns>
+    private ImageMetadata CreateSingleFrameMetadata(ImageFrame<TPixel> frame)
+    {
+        var metadata = this.parent.Metadata.DeepClone();
+        if (metadata.IccProfile == null && frame.Metadata.IccProfile != null)
+        {
+            metadata.IccProfile = frame.Metadata.IccProfile.DeepClone();
+        }
+
+        return metadata;
     }
 
     /// <summary>
